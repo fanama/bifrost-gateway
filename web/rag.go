@@ -17,6 +17,7 @@ type ragController struct {
 	uiShared
 	rag      ragService
 	projects projectService
+	configs  configService
 }
 
 func (s *ragController) register(mux *http.ServeMux) {
@@ -28,6 +29,8 @@ func (s *ragController) register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /rag/test", s.redirectToRAG)
 	mux.HandleFunc("POST /rag/settings", s.saveSettings)
 	mux.HandleFunc("POST /rag/upload", s.uploadDocument)
+	mux.HandleFunc("GET /rag/upload/status", s.uploadStatus)
+	mux.HandleFunc("POST /rag/upload/retry", s.uploadRetry)
 	mux.HandleFunc("POST /rag/query", s.askQuestion)
 	mux.HandleFunc("GET /rag/documents/{id}/chunks", s.documentChunks)
 	mux.HandleFunc("POST /rag/documents/{id}/delete", s.deleteDocument)
@@ -105,7 +108,7 @@ func (s *ragController) pageData(ctx context.Context, requested string) (map[str
 	data["RetrievalChoices"] = domain.RAGRetrievalChoices
 	data["RerankChoices"] = domain.RAGRerankChoices
 	data["Status"] = status
-	data["ProjectID"] = pid
+	data["ProjectID"], data["HasActiveConfig"] = pid, s.hasActiveConfig(ctx, pid)
 	data["Documents"] = documents
 	return data, nil
 }

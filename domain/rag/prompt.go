@@ -45,11 +45,26 @@ func userPrompt(question string, retrieved []RetrievedChunk) string {
 	b.WriteString("Passages:\n")
 	for i, item := range retrieved {
 		fmt.Fprintf(&b, "[%d] %s (passage %d)\n%s\n\n", i+1,
-			item.Chunk.FileName, item.Chunk.Ordinal, flatten(item.Chunk.Text))
+			item.Chunk.FileName, item.Chunk.Ordinal, passageBody(item.Chunk))
 	}
 	b.WriteString("Question: ")
 	b.WriteString(question)
 	return b.String()
+}
+
+// passageBody is the text sent to the model for one passage: the parent text
+// when parent-child chunking stored one, followed by the graph facts when the
+// graph chunker attached any.
+func passageBody(chunk Chunk) string {
+	body := chunk.Text
+	if parent := strings.TrimSpace(chunk.ParentText); parent != "" {
+		body = parent
+	}
+	flattened := flatten(body)
+	if facts := DescribeNTriples(chunk.Graph, 12); facts != "" {
+		flattened += "\nFacts: " + facts
+	}
+	return flattened
 }
 
 func flatten(text string) string {

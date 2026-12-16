@@ -27,10 +27,14 @@ func (s *Service) retrieve(
 			return nil, state, degraded, err
 		}
 	}
-	if settings.Reranker == domainrag.RerankMMR {
+	switch settings.Reranker {
+	case domainrag.RerankMMR:
 		return domainrag.MaximalMarginalRelevance(query, hits, k, settings.MMRLambda), state, degraded, nil
+	case domainrag.RerankLexical:
+		return domainrag.LexicalRerank(question, hits, k), state, degraded, nil
+	default:
+		return firstHits(hits, k), state, degraded, nil
 	}
-	return firstHits(hits, k), state, degraded, nil
 }
 
 // denseCandidates asks the graph for the pool and falls back to the exact scan

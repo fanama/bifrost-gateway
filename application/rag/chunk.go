@@ -8,11 +8,11 @@ import (
 )
 
 // chunkPassages applies the project's chunking method to extracted text and
-// rejects a document that yields no passage. Semantic chunking needs sentence
-// embeddings before the passages exist, so it is orchestrated here while the
-// text-only strategies stay in the domain.
-func (s *Service) chunkPassages(ctx context.Context, projectID, text string, opts IngestOptions) ([]string, error) {
-	passages, err := s.textPassages(ctx, projectID, text, opts)
+// rejects a document that yields no passage. Methods that need embeddings or
+// the chat model are orchestrated here while pure text strategies stay in the
+// domain.
+func (s *Service) chunkPassages(ctx context.Context, projectID, text string, opts IngestOptions) ([]domainrag.Passage, error) {
+	passages, err := s.strategyPassages(ctx, projectID, text, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -22,25 +22,34 @@ func (s *Service) chunkPassages(ctx context.Context, projectID, text string, opt
 	return passages, nil
 }
 
-// textPassages dispatches to the strategy itself, without the empty check, so
-// each branch stays a single expression.
-func (s *Service) textPassages(ctx context.Context, projectID, text string, opts IngestOptions) ([]string, error) {
+func (s *Service) strategyPassages(ctx context.Context, projectID, text string, opts IngestOptions) ([]domainrag.Passage, error) {
+	size, overlap := opts.ChunkSize, opts.ChunkOverlap
 	switch domainrag.NormalizeChunkingMethod(opts.ChunkingMethod) {
 	case domainrag.ChunkingSemantic:
 		return s.semanticPassages(ctx, projectID, text, opts)
+	case domainrag.ChunkingRecursive:
+		return domainrag.TextPassages(domainrag.SplitText(text, size, overlap)), nil
+	case domainrag.ChunkingStructural:
+		return domainrag.TextPassages(domainrag.ChunkStructural(text, size, overlap)), nil
+	case domainrag.ChunkingParentChild:
+		return domainrag.ChunkParentChild(text, size, overlap), nil
+	case domainrag.ChunkingGraph:
+		return domainrag.ChunkGraph(text, size, overlap), nil
+	case domainrag.ChunkingAgentic:
+		return s.agenticPassages(ctx, projectID, text, opts)
 	case domainrag.ChunkingSentence:
-		return domainrag.ChunkSentences(text, opts.ChunkSize, opts.ChunkOverlap), nil
+		return domainrag.TextPassages(domainrag.ChunkSentences(text, size, overlap)), nil
 	case domainrag.ChunkingMarkdown:
-		return domainrag.ChunkMarkdown(text, opts.ChunkSize, opts.ChunkOverlap), nil
+		return domainrag.TextPassages(domainrag.ChunkMarkdown(text, size, overlap)), nil
 	default:
-		return domainrag.ChunkText(text, opts.ChunkSize, opts.ChunkOverlap), nil
+		return domainrag.TextPassages(domainrag.ChunkText(text, size, overlap)), nil
 	}
 }
 
 // semanticPassages embeds each sentence once, then groups the neighbours whose
 // vectors are close. The extra batch is paid at ingestion only; the resulting
 // passages are embedded again with the document, like every other method.
-func (s *Service) semanticPassages(ctx context.Context, projectID, text string, opts IngestOptions) ([]string, error) {
+func (s *Service) semanticPassages(ctx context.Context, projectID, text string, opts IngestOptions) ([]domainrag.Passage, error) {
 	units := domainrag.SplitSentences(text)
 	if len(units) == 0 {
 		return nil, nil
@@ -49,5 +58,5 @@ func (s *Service) semanticPassages(ctx context.Context, projectID, text string, 
 	if err != nil {
 		return nil, err
 	}
-	return domainrag.GroupSemantic(units, vectors, opts.ChunkSize), nil
+	return domainrag.TextPassages(domainrag.GroupSemantic(units, vectors, opts.ChunkSize)), nil
 }

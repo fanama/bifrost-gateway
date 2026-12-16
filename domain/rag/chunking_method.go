@@ -11,6 +11,18 @@ const (
 	ChunkingSentence = "sentence"
 	// ChunkingMarkdown splits on Markdown headings, then on sentences.
 	ChunkingMarkdown = "markdown"
+	// ChunkingRecursive cuts on the coarsest separator that fits, recursively.
+	ChunkingRecursive = "recursive"
+	// ChunkingStructural follows the Markdown/HTML heading hierarchy.
+	ChunkingStructural = "structural"
+	// ChunkingParentChild indexes small children and keeps their parent as context.
+	ChunkingParentChild = "parent_child"
+	// ChunkingLate blends a whole-document vector into each passage vector.
+	ChunkingLate = "late"
+	// ChunkingGraph attaches the RDF facts each passage states.
+	ChunkingGraph = "graph"
+	// ChunkingAgentic lets the chat model decide where passages end.
+	ChunkingAgentic = "agentic"
 	// ChunkingSemantic groups adjacent sentences whose embeddings are close.
 	ChunkingSemantic = "semantic"
 	// DefaultChunkingMethod preserves the behaviour of existing projects.
@@ -49,6 +61,36 @@ var ChunkingChoices = []ChunkingChoice{
 		Value: ChunkingSemantic,
 		Label: "Sémantique (embeddings de phrases)",
 		Hint:  "Regroupe les phrases voisines dont les vecteurs sont proches ; un embedding supplémentaire à l'import.",
+	},
+	{
+		Value: ChunkingRecursive,
+		Label: "Récursif (paragraphes, phrases, mots)",
+		Hint:  "Découpe sur le séparateur le plus grossier qui tient : paragraphe, ligne, phrase, mot, puis caractère.",
+	},
+	{
+		Value: ChunkingStructural,
+		Label: "Structurel (hiérarchie Markdown/HTML)",
+		Hint:  "Une section par titre, chaque passage porte le chemin complet des titres (Guide › Install).",
+	},
+	{
+		Value: ChunkingParentChild,
+		Label: "Parent-enfant (petits passages, parent en contexte)",
+		Hint:  "Indexe de petits passages pour la précision et envoie au modèle le passage parent comme contexte.",
+	},
+	{
+		Value: ChunkingLate,
+		Label: "Late (vecteur du document mélangé)",
+		Hint:  "Ajoute un peu du vecteur de tout le document dans chaque passage ; un embedding supplémentaire à l'import.",
+	},
+	{
+		Value: ChunkingGraph,
+		Label: "Graphe (entités et relations RDF)",
+		Hint:  "Extrait les entités nommées et leurs relations (N-Triples) et les joint au passage et au prompt.",
+	},
+	{
+		Value: ChunkingAgentic,
+		Label: "Agentique (découpage par le modèle)",
+		Hint:  "Le modèle de chat actif découpe le document en passages cohérents ; un appel par fenêtre de 6000 caractères.",
 	},
 }
 

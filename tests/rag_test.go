@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"bridge-gateway/application"
 	"bridge-gateway/domain"
@@ -86,7 +87,10 @@ func newRAGMuxWithMaster(t *testing.T) (*http.ServeMux, string, string) {
 		configs,
 		infrastructure.NewRAGSettingsStore(db),
 		ragStubLLM{},
-	).WithIndex(indexManager)
+	).WithIndex(indexManager).WithTasks(
+		infrastructure.NewRAGTaskStore(db),
+		infrastructure.NewRAGTaskBroker(),
+	)
 	handler := handlers.NewRAGHandler(application.NewAuthUseCase(masterKey, keys, projects), service)
 
 	mux := http.NewServeMux()
@@ -96,19 +100,26 @@ func newRAGMuxWithMaster(t *testing.T) (*http.ServeMux, string, string) {
 
 func ragUpload(t *testing.T, mux *http.ServeMux, secret, name, content string) *httptest.ResponseRecorder {
 	t.Helper()
+	return ragUploadAt(t, mux, secret, "/v1/rag/documents", "file", map[string]string{name: content})
+}
+
+func ragUploadAt(t *testing.T, mux *http.ServeMux, secret, target, field string, files map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	part, err := writer.CreateFormFile("file", name)
-	if err != nil {
-		t.Fatalf("form file: %v", err)
-	}
-	if _, err := io.WriteString(part, content); err != nil {
-		t.Fatalf("write part: %v", err)
+	for name, content := range files {
+		part, err := writer.CreateFormFile(field, name)
+		if err != nil {
+			t.Fatalf("form file: %v", err)
+		}
+		if _, err := io.WriteString(part, content); err != nil {
+			t.Fatalf("write part: %v", err)
+		}
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatalf("close writer: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/rag/documents", &body)
+	req := httptest.NewRequest(http.MethodPost, target, &body)
 	req.Header.Set("Authorization", "Bearer "+secret)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	rec := httptest.NewRecorder()
@@ -229,6 +240,66 @@ func TestRAGQueryRejectsMasterKeyAndBindsProjectToToken(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("project token must act on its own project: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRAGAsyncUploadTracksTask(t *testing.T) {
+	mux, secret := newRAGMux(t)
+	rec := ragUploadAt(t, mux, secret, "/v1/rag/documents?async=true", "file",
+		map[string]string{"notes.txt": "The alpha project is called Orion."})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("async upload status %d: %s", rec.Code, rec.Body.String())
+	}
+	var task domain.IngestionTask
+	if err := json.Unmarshal(rec.Body.Bytes(), &task); err != nil {
+		t.Fatalf("decode task: %v", err)
+	}
+	if task.TaskID == "" || task.Status != domain.RAGTaskQueued {
+		t.Fatalf("unexpected task: %#v", task)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		poll := ragJSON(t, mux, http.MethodGet, "/v1/rag/tasks/"+task.TaskID, secret, nil)
+		if poll.Code != http.StatusOK {
+			t.Fatalf("task poll %d: %s", poll.Code, poll.Body.String())
+		}
+		if err := json.Unmarshal(poll.Body.Bytes(), &task); err != nil {
+			t.Fatalf("decode task: %v", err)
+		}
+		if task.Status == domain.RAGTaskSucceeded {
+			break
+		}
+		if task.Status == domain.RAGTaskFailed || time.Now().After(deadline) {
+			t.Fatalf("task did not succeed: %#v", task)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if task.ChunksIndexed != 1 || task.DocumentID == "" {
+		t.Fatalf("unexpected task result: %#v", task)
+	}
+}
+
+func TestRAGBatchUploadReturnsMultiStatus(t *testing.T) {
+	mux, secret := newRAGMux(t)
+	rec := ragUploadAt(t, mux, secret, "/v1/rag/documents", "files", map[string]string{
+		"a.txt": "The alpha project is called Orion.",
+		"b.txt": "Beta project notes.",
+	})
+	if rec.Code != http.StatusMultiStatus {
+		t.Fatalf("batch status %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Results []struct {
+			FileName string `json:"file_name"`
+			Status   string `json:"status"`
+		} `json:"results"`
+		Indexed int `json:"indexed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode batch: %v", err)
+	}
+	if len(payload.Results) != 2 || payload.Indexed != 2 {
+		t.Fatalf("unexpected batch: %#v", payload)
 	}
 }
 

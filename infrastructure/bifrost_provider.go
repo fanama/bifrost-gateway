@@ -108,7 +108,12 @@ func (p *BifrostLLMProvider) Chat(ctx context.Context, cfg *domain.ChatConfig, m
 	if err != nil {
 		return domain.LLMResult{}, fmt.Errorf("provider %s (%s): %w", cfg.Provider, cfg.Model, err)
 	}
-	return domain.LLMResult{Content: ExtractAssistantContent(resp), Model: cfg.Model}, nil
+	return domain.LLMResult{
+		Content:      ExtractAssistantContent(resp),
+		Model:        cfg.Model,
+		ToolCalls:    ExtractAssistantToolCalls(resp),
+		FinishReason: ExtractFinishReason(resp),
+	}, nil
 }
 
 var _ domain.StreamingLLMProvider = (*BifrostLLMProvider)(nil)
@@ -174,11 +179,14 @@ func eventFromChunk(chunk *schemas.BifrostStreamChunk, model string) (domain.Str
 	if err := streamChunkError(chunk); err != nil {
 		return domain.StreamEvent{Err: err}, true
 	}
-	delta, role, ok := streamChunkDelta(chunk)
-	if !ok {
+	delta, role := streamChunkText(chunk)
+	toolCalls := streamChunkToolCalls(chunk)
+	// Un fragment qui ne porte ni texte, ni role, ni appel est un keepalive :
+	// le relayer produirait des choices vides chez le client.
+	if delta == "" && role == "" && len(toolCalls) == 0 {
 		return domain.StreamEvent{}, false
 	}
-	return domain.StreamEvent{Delta: delta, Role: role, Model: model}, true
+	return domain.StreamEvent{Delta: delta, Role: role, ToolCalls: toolCalls, Model: model}, true
 }
 
 var _ domain.EmbeddingProvider = (*BifrostLLMProvider)(nil)

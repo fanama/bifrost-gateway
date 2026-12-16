@@ -42,11 +42,9 @@ func (h *ChatHandler) handleProjectStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	messages := req.Messages
-	history := messages[:len(messages)-1]
-	last := messages[len(messages)-1]
-
-	stream, err := h.chat.Stream(r.Context(), cfg.ID, history, last.Content, domain.OptionsFrom(req))
+	// La conversation part entiere : les appels d'outil et leurs resultats sont
+	// ce qui permet a l'agent de boucler sans que le bridge les perde.
+	stream, err := h.chat.StreamMessages(r.Context(), cfg.ID, req.Messages, domain.OptionsFrom(req))
 	if err != nil {
 		httpx.WriteDomainError(w, err)
 		return
@@ -75,24 +73,24 @@ func writeSSE(w http.ResponseWriter, r *http.Request, stream <-chan domain.Strea
 }
 
 func pumpSSEStream(r *http.Request, sse *sseWriter, base ChatCompletionChunk, stream <-chan domain.StreamEvent, model string, opts *domain.StreamOptions) {
-	var assembled strings.Builder
+	var assembly streamAssembly
 	for {
 		select {
 		case <-r.Context().Done():
 			return
 		case event, open := <-stream:
 			if !open {
-				finishStream(sse, base, model, assembled.String(), opts)
+				finishStream(sse, base, model, &assembly, opts)
 				return
 			}
-			if handleSSEEvent(sse, base, event, &model, &assembled, opts) {
+			if handleSSEEvent(sse, base, event, &model, &assembly, opts) {
 				return
 			}
 		}
 	}
 }
 
-func handleSSEEvent(sse *sseWriter, base ChatCompletionChunk, event domain.StreamEvent, model *string, assembled *strings.Builder, opts *domain.StreamOptions) bool {
+func handleSSEEvent(sse *sseWriter, base ChatCompletionChunk, event domain.StreamEvent, model *string, assembly *streamAssembly, opts *domain.StreamOptions) bool {
 	if event.Err != nil {
 		sse.writeFrame(map[string]any{"error": map[string]any{
 			"message": event.Err.Error(),
@@ -107,21 +105,59 @@ func handleSSEEvent(sse *sseWriter, base ChatCompletionChunk, event domain.Strea
 		*model = event.Model
 	}
 	if event.Delta != "" {
-		assembled.WriteString(event.Delta)
+		assembly.content.WriteString(event.Delta)
 		sse.writeFrame(withChunk(base, *model, ChunkDelta{Content: event.Delta}))
 	}
+	if len(event.ToolCalls) > 0 {
+		assembly.hasToolCalls = true
+		sse.writeFrame(withChunk(base, *model, ChunkDelta{ToolCalls: chunkToolCalls(event.ToolCalls)}))
+	}
 	if event.Done {
-		finishStream(sse, base, *model, assembled.String(), opts)
+		finishStream(sse, base, *model, assembly, opts)
 		return true
 	}
 	return false
 }
 
-func finishStream(sse *sseWriter, base ChatCompletionChunk, model, content string, opts *domain.StreamOptions) {
-	sse.writeFrame(withChunkFinish(base, model, "stop"))
+// chunkToolCalls traduit les fragments du domaine vers la forme OpenAI. Le type
+// "function" est le seul utilise, mais un provider peut l'omettre : on le
+// retablit pour que le client n'ait pas a le deduire.
+func chunkToolCalls(deltas []domain.ToolCallDelta) []ChunkToolCall {
+	out := make([]ChunkToolCall, 0, len(deltas))
+	for _, delta := range deltas {
+		callType := delta.Type
+		if callType == "" {
+			callType = "function"
+		}
+		out = append(out, ChunkToolCall{
+			Index:    delta.Index,
+			ID:       delta.ID,
+			Type:     callType,
+			Function: ChunkToolFunction{Name: delta.Name, Arguments: delta.Arguments},
+		})
+	}
+	return out
+}
+
+// streamAssembly collecte de quoi fermer le flux : le texte assemble pour les
+// tokens estimes et la presence d'appels d'outil pour le finish_reason.
+type streamAssembly struct {
+	content      strings.Builder
+	hasToolCalls bool
+}
+
+func (a *streamAssembly) finishReason() string {
+	if a.hasToolCalls {
+		return "tool_calls"
+	}
+	return "stop"
+}
+
+func finishStream(sse *sseWriter, base ChatCompletionChunk, model string, assembly *streamAssembly, opts *domain.StreamOptions) {
+	sse.writeFrame(withChunkFinish(base, model, assembly.finishReason()))
 
 	if opts != nil && opts.IncludeUsage {
-		usage := buildUsage(content)
+		usage := buildUsage(assembly.content.String())
 		final := base
 		final.Model = model
 		final.Choices = []ChunkChoice{}

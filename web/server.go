@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"bridge-gateway/domain"
 )
@@ -61,7 +62,7 @@ func NewServer(
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
 	shared := uiShared{templates: tmpl, providers: providers, models: models, ollamaBase: ollamaBase}
-	rag := ragController{uiShared: shared, projects: projects}
+	rag := ragController{uiShared: shared, projects: projects, configs: configs}
 	if len(ragServices) > 0 && ragServices[0] != nil {
 		rag.rag = ragServices[0]
 	}
@@ -92,6 +93,8 @@ func templateFuncs() template.FuncMap {
 			}
 			return strconv.Itoa(*p)
 		},
+		"short":          shortText,
+		"head":           headLabel,
 		"dur":            formatDuration,
 		"ago":            formatAgo,
 		"barh":           barHeight,
@@ -99,23 +102,44 @@ func templateFuncs() template.FuncMap {
 		"chunkingLabel":  domain.RAGChunkingLabel,
 		"retrievalLabel": domain.RAGRetrievalLabel,
 		"rerankLabel":    domain.RAGRerankLabel,
-		"reasoningLabel": func(effort string) string {
-			switch effort {
-			case "none":
-				return "désactivé"
-			case "minimal":
-				return "minimal"
-			case "low":
-				return "faible"
-			case "medium":
-				return "moyen"
-			case "high":
-				return "élevé"
-			default:
-				return effort
-			}
-		},
+		"reasoningLabel": reasoningLabel,
 	}
+}
+
+// reasoningLabel translates a reasoning effort value for the chat page.
+func reasoningLabel(effort string) string {
+	switch effort {
+	case "none":
+		return "désactivé"
+	case "minimal":
+		return "minimal"
+	case "low":
+		return "faible"
+	case "medium":
+		return "moyen"
+	case "high":
+		return "élevé"
+	default:
+		return effort
+	}
+}
+
+// shortText truncates a label to max runes with an ellipsis, for the diagram
+// boxes where a long model name would overflow.
+func shortText(value string, max int) string {
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max-1]) + "…"
+}
+
+// headLabel keeps the short part of a label like "MMR (diversité)" -> "MMR".
+func headLabel(label string) string {
+	if i := strings.Index(label, " ("); i > 0 {
+		return label[:i]
+	}
+	return label
 }
 
 // Register publie le routing de l'UI : chaque route est deleguee au

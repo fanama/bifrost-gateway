@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bytes"
 	"context"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,8 +34,10 @@ func (stubModels) ListForProvider(context.Context, string) ([]domain.ModelInfo, 
 }
 
 type stubRAG struct {
-	saved   *domain.RAGSettings
-	queries []application.RAGQueryOptions
+	saved    *domain.RAGSettings
+	queries  []application.RAGQueryOptions
+	noConfig bool
+	task     *domain.IngestionTask
 }
 
 func (s *stubRAG) Settings(context.Context, string) (*domain.RAGSettings, error) {
@@ -53,6 +57,30 @@ func (s *stubRAG) SaveSettings(_ context.Context, settings *domain.RAGSettings) 
 func (s *stubRAG) Ingest(context.Context, string, string, string, []byte, application.RAGIngestOptions) (*domain.Document, error) {
 	return &domain.Document{ID: "d1", FileName: "notes.txt", ChunkCount: 1}, nil
 }
+func (s *stubRAG) IngestAsync(_ context.Context, _ string, fileName, _ string, _ []byte, _ application.RAGIngestOptions) (*domain.IngestionTask, error) {
+	task := domain.IngestionTask{TaskID: "t1", ProjectID: "p1", FileName: fileName, Status: domain.RAGTaskSucceeded, Stage: "index", ChunksIndexed: 1, DocumentID: "d1"}
+	if s.task != nil {
+		task = *s.task
+	}
+	return &task, nil
+}
+func (s *stubRAG) Task(context.Context, string, string) (*domain.IngestionTask, error) {
+	task := domain.IngestionTask{TaskID: "t1", ProjectID: "p1", FileName: "notes.txt", Status: domain.RAGTaskSucceeded, Stage: "index", ChunksIndexed: 1, DocumentID: "d1"}
+	if s.task != nil {
+		task = *s.task
+	}
+	return &task, nil
+}
+func (s *stubRAG) RetryTask(context.Context, string, string) (*domain.IngestionTask, error) {
+	task := domain.IngestionTask{TaskID: "t1", ProjectID: "p1", FileName: "notes.txt", Status: domain.RAGTaskQueued, Stage: "embed"}
+	if s.task != nil {
+		task = *s.task
+		task.Status = domain.RAGTaskQueued
+		task.Stage = "embed"
+		task.Retryable = false
+	}
+	return &task, nil
+}
 func (s *stubRAG) Documents(context.Context, string) ([]domain.Document, error) {
 	return []domain.Document{{ID: "d1", FileName: "notes.txt", ChunkCount: 1, EmbeddingModel: domain.ModelLocalEmbedding}}, nil
 }
@@ -62,6 +90,9 @@ func (s *stubRAG) DocumentChunks(context.Context, string, string) (*domain.Docum
 }
 func (s *stubRAG) DeleteDocument(context.Context, string, string) error { return nil }
 func (s *stubRAG) Query(context.Context, string, string, application.RAGQueryOptions) (*domain.Answer, error) {
+	if s.noConfig {
+		return nil, domain.ErrNoActiveConfig
+	}
 	return &domain.Answer{Answer: "Orion [1]", HasContext: true, Model: "test"}, nil
 }
 func (s *stubRAG) Search(_ context.Context, _ string, _ string, opts application.RAGQueryOptions) (*domain.RAGSearchResult, error) {
@@ -112,6 +143,11 @@ func TestRAGPageRendersSettingsAndCorpus(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `name="chunking_method"`) {
 		t.Fatalf("chunking method selector missing: %s", rec.Body.String())
 	}
+	for _, want := range []string{`aria-labelledby="rag-settings-svg-title`, "Paramétrage RAG", "Index HNSW", "local-embedding", "1000 car. · chev. 200", "top_k 4 passages", `id="rag-svg-chunk-method"`, `id="rag-svg-topk"`, "window.ragSvgSync", `data-field="chunking_method"`, `data-field="embedding_model"`, `data-field="hnsw_m"`, `data-edit="chunk"`, `data-edit="hnsw"`, `id="rag-edit-dialog"`, "window.ragOpenModal", "window.ragSaveModal", `class="rag-details"`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("settings diagram missing %q: %s", want, rec.Body.String())
+		}
+	}
 	for _, method := range []string{"fixed", "sentence", "markdown", "semantic"} {
 		if !strings.Contains(rec.Body.String(), `value="`+method+`"`) {
 			t.Fatalf("chunking method %q not offered: %s", method, rec.Body.String())
@@ -156,6 +192,78 @@ func TestRAGPageRendersSettingsAndCorpus(t *testing.T) {
 	}
 	if rag.saved.Reranker != "mmr" || rag.saved.MMRLambda != 0.5 {
 		t.Fatalf("rerank fields not parsed: %#v", rag.saved)
+	}
+}
+
+func TestRAGAnswerFallsBackToSearchWithoutActiveConfig(t *testing.T) {
+	mux := newRAGWebServer(t, &stubRAG{noConfig: true})
+
+	form := url.Values{"project_id": {"p1"}, "question": {"alpha ?"}, "mode": {"answer"}}
+	req := httptest.NewRequest(http.MethodPost, "/rag/query", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fallback: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Aucune configuration active") || !strings.Contains(body, "Passage alpha") {
+		t.Fatalf("fallback body: %s", body)
+	}
+}
+
+func TestRAGUploadFragmentKeepsProjectScope(t *testing.T) {
+	mux := newRAGWebServer(t, &stubRAG{})
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, _ := writer.CreateFormFile("file", "notes.txt")
+	_, _ = part.Write([]byte("bonjour"))
+	_ = writer.WriteField("project_id", "p1")
+	_ = writer.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/rag/upload", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	out := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(out, "notes.txt") {
+		t.Fatalf("upload fragment: code=%d body=%s", rec.Code, out)
+	}
+	if !strings.Contains(out, "/rag/documents/d1/chunks?project_id=p1") {
+		t.Fatalf("chunk link lost the project: %s", out)
+	}
+	if !strings.Contains(out, `name="project_id" value="p1"`) {
+		t.Fatalf("delete form lost the project: %s", out)
+	}
+}
+
+func TestRAGUploadShowsStepSVGAndRetryOnFailure(t *testing.T) {
+	task := &domain.IngestionTask{TaskID: "t1", ProjectID: "p1", FileName: "notes.txt", Status: domain.RAGTaskFailed, Stage: "embed", Error: "provider down", Retryable: true}
+	mux := newRAGWebServer(t, &stubRAG{task: task})
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, _ := writer.CreateFormFile("file", "notes.txt")
+	_, _ = part.Write([]byte("bonjour"))
+	_ = writer.WriteField("project_id", "p1")
+	_ = writer.Close()
+	req := httptest.NewRequest(http.MethodPost, "/rag/upload", &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	out := rec.Body.String()
+	for _, want := range []string{"Étapes de l'import", "ragu-failed", "provider down", "/rag/upload/retry?project_id=p1", "Réessayer"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("failed upload missing %q: %s", want, out)
+		}
+	}
+
+	retry := httptest.NewRequest(http.MethodPost, "/rag/upload/retry?project_id=p1&task_id=t1", nil)
+	retryRec := httptest.NewRecorder()
+	mux.ServeHTTP(retryRec, retry)
+	retried := retryRec.Body.String()
+	if !strings.Contains(retried, "ragu-active") || !strings.Contains(retried, "/rag/upload/status?project_id=p1") {
+		t.Fatalf("retry did not resume polling: %s", retried)
 	}
 }
 

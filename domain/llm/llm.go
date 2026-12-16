@@ -16,6 +16,13 @@ import (
 type LLMResult struct {
 	Content string
 	Model   string
+	// ToolCalls porte les outils que le modele demande d'executer. Une reponse
+	// qui en contient n'a pas de texte a afficher : le client execute les
+	// outils, renvoie leurs resultats et rappelle le modele.
+	ToolCalls []chat.ToolCall
+	// FinishReason reprend stop, length ou tool_calls tel que le provider l'a
+	// annonce, pour que le client sache pourquoi la generation s'est arretee.
+	FinishReason string
 }
 
 type LLMProvider interface {
@@ -31,6 +38,9 @@ type LLMProvider interface {
 type StreamEvent struct {
 	Delta string
 	Role  string
+	// ToolCalls porte les fragments d'appel d'outil de ce morceau. Un fragment
+	// peut ne contenir que des appels, sans texte.
+	ToolCalls []chat.ToolCallDelta
 	// Model est le modele qui a reellement produit le texte. Comme pour
 	// LLMResult, le routeur peut substituer un autre modele, donc l'appelant ne
 	// doit pas supposer celui de sa configuration.
@@ -65,7 +75,13 @@ func StreamViaFallback(result LLMResult, err error) (<-chan StreamEvent, error) 
 		return nil, err
 	}
 	out := make(chan StreamEvent, 1)
-	out <- StreamEvent{Delta: result.Content, Role: "assistant", Model: result.Model, Done: true}
+	out <- StreamEvent{
+		Delta:     result.Content,
+		Role:      "assistant",
+		ToolCalls: chat.ToolCallDeltaFrom(result.ToolCalls),
+		Model:     result.Model,
+		Done:      true,
+	}
 	close(out)
 	return out, nil
 }

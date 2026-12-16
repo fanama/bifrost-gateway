@@ -246,6 +246,9 @@ func (a *gatewayApp) buildRAGService() {
 		a.stores.configs,
 		infrastructure.NewRAGSettingsStore(a.db),
 		a.llm,
-	).WithIndex(a.ragIndex)
+	).WithIndex(a.ragIndex).WithTasks(
+		infrastructure.NewRAGTaskStore(a.db),
+		infrastructure.NewRAGTaskBroker(),
+	)
 	a.rag = handlers.NewRAGHandler(a.useCases.auth, a.useCases.rag)
 }

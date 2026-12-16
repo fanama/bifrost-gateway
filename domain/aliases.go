@@ -17,6 +17,9 @@ import (
 // Chat types.
 type (
 	ChatMessage         = chat.ChatMessage
+	ToolCall            = chat.ToolCall
+	ToolCallFunction    = chat.ToolCallFunction
+	ToolCallDelta       = chat.ToolCallDelta
 	ChatRequest         = chat.ChatRequest
 	StreamOptions       = chat.StreamOptions
 	EnrichedRequest     = chat.EnrichedRequest
@@ -120,6 +123,10 @@ type (
 	RAGChunkIndex         = domainrag.ChunkIndex
 	RAGIndexOptions       = domainrag.IndexOptions
 	RAGChunkingChoice     = domainrag.ChunkingChoice
+	IngestionTask         = domainrag.IngestionTask
+	TaskStatus            = domainrag.TaskStatus
+	TaskRepository        = domainrag.TaskRepository
+	TaskBroker            = domainrag.TaskBroker
 )
 
 const (
@@ -136,15 +143,27 @@ const (
 	MaxRAGTopK      = domainrag.MaxTopK
 	DefaultRAGChunk = domainrag.DefaultChunkSize
 
-	RAGChunkingFixed    = domainrag.ChunkingFixed
-	RAGChunkingSentence = domainrag.ChunkingSentence
-	RAGChunkingMarkdown = domainrag.ChunkingMarkdown
-	RAGChunkingSemantic = domainrag.ChunkingSemantic
+	RAGChunkingFixed       = domainrag.ChunkingFixed
+	RAGChunkingSentence    = domainrag.ChunkingSentence
+	RAGChunkingMarkdown    = domainrag.ChunkingMarkdown
+	RAGChunkingSemantic    = domainrag.ChunkingSemantic
+	RAGChunkingRecursive   = domainrag.ChunkingRecursive
+	RAGChunkingStructural  = domainrag.ChunkingStructural
+	RAGChunkingParentChild = domainrag.ChunkingParentChild
+	RAGChunkingLate        = domainrag.ChunkingLate
+	RAGChunkingGraph       = domainrag.ChunkingGraph
+	RAGChunkingAgentic     = domainrag.ChunkingAgentic
 
 	RAGRetrievalDense  = domainrag.RetrievalDense
 	RAGRetrievalHybrid = domainrag.RetrievalHybrid
 	RAGRerankNone      = domainrag.RerankNone
 	RAGRerankMMR       = domainrag.RerankMMR
+	RAGRerankLexical   = domainrag.RerankLexical
+
+	RAGTaskQueued    = domainrag.TaskQueued
+	RAGTaskRunning   = domainrag.TaskRunning
+	RAGTaskSucceeded = domainrag.TaskSucceeded
+	RAGTaskFailed    = domainrag.TaskFailed
 )
 
 // Monitoring snapshots.

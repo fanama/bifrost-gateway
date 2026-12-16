@@ -24,8 +24,25 @@ type ChunkChoice struct {
 
 // ChunkDelta is the incremental text delta; Role is only set on the first frame.
 type ChunkDelta struct {
-	Role    string `json:"role,omitempty"`
-	Content string `json:"content,omitempty"`
+	Role      string          `json:"role,omitempty"`
+	Content   string          `json:"content,omitempty"`
+	ToolCalls []ChunkToolCall `json:"tool_calls,omitempty"`
+}
+
+// ChunkToolCall est un fragment d'appel d'outil dans un delta. Index reste
+// obligatoire, meme a zero : c'est lui qui rattache les morceaux d'arguments au
+// bon appel quand le modele en demande plusieurs.
+type ChunkToolCall struct {
+	Index    int               `json:"index"`
+	ID       string            `json:"id,omitempty"`
+	Type     string            `json:"type,omitempty"`
+	Function ChunkToolFunction `json:"function"`
+}
+
+// ChunkToolFunction porte le nom dans le premier fragment, puis les arguments.
+type ChunkToolFunction struct {
+	Name      string `json:"name,omitempty"`
+	Arguments string `json:"arguments,omitempty"`
 }
 
 // sseWriter writes OpenAI-compatible SSE frames ("data: <json>\n\n" terminated

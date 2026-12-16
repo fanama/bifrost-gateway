@@ -93,7 +93,10 @@ func TestConversationCapsHistory(t *testing.T) {
 	for i := range history {
 		history[i] = domain.ChatMessage{Role: "user", Content: "old"}
 	}
-	messages := conversation(history, "new")
+	messages, err := conversation(history, "new")
+	if err != nil {
+		t.Fatalf("conversation returned an error: %v", err)
+	}
 	if len(messages) != maxHistory+1 {
 		t.Fatalf("messages = %d, want %d", len(messages), maxHistory+1)
 	}

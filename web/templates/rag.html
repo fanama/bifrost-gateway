@@ -12,6 +12,10 @@
 
   <div id="rag-error"></div>
 
+  {{if and .SelectedProjectID (not .HasActiveConfig)}}
+  <div class="toast error" role="alert"><strong>Attention :</strong> aucune configuration active pour ce projet. Le mode « Réponse du modèle » et le découpage « agentique » ont besoin d'une configuration active. <a href="/projects/{{.SelectedProjectID}}">Activez une configuration</a> ; le mode « Recherche seule » reste disponible.</div>
+  {{end}}
+
   {{if .Projects}}
   <div class="card">
     <label>Projet
@@ -36,15 +40,16 @@
 
       <div class="card">
         <h3 class="card-title">Ajouter un document</h3>
-        <form hx-post="/rag/upload" hx-encoding="multipart/form-data" hx-target="#rag-documents" hx-swap="innerHTML" hx-indicator="#rag-upload-loading">
+        <form hx-post="/rag/upload" hx-encoding="multipart/form-data" hx-target="#rag-upload-status" hx-swap="outerHTML" hx-indicator="#rag-upload-loading">
           <input type="hidden" name="project_id" value="{{.SelectedProjectID}}">
           <label>Fichier
             <input type="file" name="file" required accept=".txt,.md,.markdown,.csv,.json,.log,.yaml,.yml,.xml,.html,.htm,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff">
           </label>
           <p class="note">Textes, PDF (couche texte) et images (OCR par le modèle de vision du projet), 25 Mo maximum.</p>
           <button class="btn" type="submit">Indexer</button>
-          <span id="rag-upload-loading" class="htmx-indicator muted hint">Extraction et embedding…</span>
+          <span id="rag-upload-loading" class="htmx-indicator muted hint">Envoi du fichier…</span>
         </form>
+        <div id="rag-upload-status"></div>
       </div>
 
       <div class="card">
@@ -106,6 +111,9 @@
     <span class="badge">rerank {{rerankLabel .Settings.Reranker}}</span>
     <span class="badge">top_k {{.Settings.TopK}}</span>
   </div>
+  {{template "rag_settings_svg" .}}
+  <details class="rag-details">
+    <summary>Formulaire complet</summary>
   <form hx-post="/rag/settings" hx-target="#rag-settings-body" hx-swap="innerHTML">
     <input type="hidden" name="project_id" value="{{.Settings.ProjectID}}">
     <div class="grid2">
@@ -184,11 +192,132 @@
     <label>Consigne supplémentaire (optionnel)
       <textarea name="system_prompt" rows="4" placeholder="Ex : réponds en français et cite toujours les sources.">{{.Settings.SystemPrompt}}</textarea>
     </label>
-    <p class="note">Le découpage s'applique aux prochains imports ; les documents déjà indexés gardent leurs passages. <strong>Fixe</strong> glisse une fenêtre de la taille indiquée, <strong>ponctuation</strong> respecte les phrases et paragraphes, <strong>balises</strong> découpe par titres Markdown (chaque passage garde son titre) et <strong>sémantique</strong> regroupe les phrases dont les embeddings sont proches, au prix d'un embedding supplémentaire par import. Changer de modèle d'embedding rend les passages existants incompatibles : réindexez les documents à droite.</p>
-    <p class="note"><strong>Dense</strong> classe par similarité de vecteurs. <strong>Hybride</strong> ajoute un classement BM25 (termes exacts, références, acronymes) fusionné par Reciprocal Rank Fusion. <strong>MMR</strong> réordonne ensuite les <em>candidats</em> pour écarter les passages redondants : lambda proche de 1 privilégie la pertinence, proche de 0.1 la diversité. Le nombre de candidats doit être supérieur ou égal à top_k.</p>
+    <p class="note">Le découpage s'applique aux prochains imports ; les documents déjà indexés gardent leurs passages. <strong>Fixe</strong> glisse une fenêtre de la taille indiquée, <strong>ponctuation</strong> respecte les phrases et paragraphes, <strong>balises</strong> découpe par titres Markdown, <strong>sémantique</strong> regroupe les phrases dont les embeddings sont proches, <strong>récursif</strong> coupe paragraphes puis phrases et mots, <strong>structurel</strong> suit la hiérarchie des titres Markdown/HTML, <strong>parent-enfant</strong> indexe de petits passages et garde le parent en contexte, <strong>late</strong> mélange le vecteur du document, <strong>graphe</strong> joint entités et relations RDF, et <strong>agentique</strong> fait découper le document par le modèle de chat actif.</p>
+    <p class="note"><strong>Dense</strong> classe par similarité de vecteurs. <strong>Hybride</strong> ajoute un classement BM25 (termes exacts, références, acronymes) fusionné par Reciprocal Rank Fusion. <strong>MMR</strong> réordonne les <em>candidats</em> pour écarter les passages redondants ; <strong>lexical</strong> combine le score de récupération avec le recouvrement de termes de la question. Le nombre de candidats doit être supérieur ou égal à top_k. L'API accepte aussi <code>?async=true</code> (tâche suivie sur <code>/v1/rag/tasks</code>), un lot de fichiers via le champ <code>files</code> (réponse 207) et un <code>score_threshold</code> sur la recherche.</p>
     <button class="btn" type="submit">Enregistrer</button>
   </form>
+  </details>
 </div>
+<script>
+if (!window.ragSvgSync) {
+  window.ragSvgSync = function () {
+    var form = document.querySelector('#rag-settings-body form');
+    if (!form) { return; }
+    var field = function (name) {
+      var el = form.querySelector('[name="' + name + '"]');
+      return el ? el.value : '';
+    };
+    var shortLabel = function (name) {
+      var el = form.querySelector('[name="' + name + '"]');
+      if (!el || !el.selectedOptions || !el.selectedOptions.length) { return ''; }
+      return el.selectedOptions[0].textContent.split(' (')[0];
+    };
+    var cut = function (text, max) {
+      var chars = Array.from(text);
+      return chars.length <= max ? text : chars.slice(0, max - 1).join('') + '…';
+    };
+    var set = function (id, text) {
+      var el = document.getElementById(id);
+      if (el) { el.textContent = text; }
+    };
+    var reranker = field('reranker');
+    var rerankDetail = 'ordre initial';
+    if (reranker === 'mmr') { rerankDetail = 'λ ' + field('mmr_lambda'); }
+    if (reranker === 'lexical') { rerankDetail = 'score + mots'; }
+    set('rag-svg-chunk-method', shortLabel('chunking_method'));
+    set('rag-svg-chunk-size', field('chunk_size') + ' car. · chev. ' + field('chunk_overlap'));
+    set('rag-svg-embed', cut(field('embedding_model'), 21));
+    set('rag-svg-embed-query', cut(field('embedding_model'), 15));
+    set('rag-svg-retrieval', shortLabel('retrieval_mode'));
+    set('rag-svg-candidates', field('retrieval_candidates') + ' candidats');
+    set('rag-svg-rerank', shortLabel('reranker'));
+    set('rag-svg-rerank-detail', rerankDetail);
+    var rerankDetailEl = document.getElementById('rag-svg-rerank-detail');
+    if (rerankDetailEl) { rerankDetailEl.setAttribute('data-field', reranker === 'mmr' ? 'mmr_lambda' : 'reranker'); }
+    set('rag-svg-topk', 'top_k ' + field('top_k') + ' passages');
+    set('rag-svg-hnsw-m', 'M ' + field('hnsw_m') + ' liens');
+    set('rag-svg-efc', 'efConstruction ' + field('hnsw_ef_construction'));
+    set('rag-svg-efs', 'efSearch ' + field('hnsw_ef_search'));
+    set('rag-svg-rebuild', 'Reconstruction ' + field('hnsw_tombstone_rebuild_ratio'));
+    set('rag-svg-memory', 'Mémoire max ' + field('hnsw_memory_limit_mb') + ' Mo');
+    set('rag-svg-recall', 'Rappel échantillonné ' + field('hnsw_recall_sample_rate'));
+    var nodes = document.querySelectorAll('#rag-settings-body svg [data-edit]');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].setAttribute('tabindex', '0');
+      nodes[i].setAttribute('role', 'button');
+      var title = nodes[i].querySelector('.rags-h');
+      if (title) { nodes[i].setAttribute('aria-label', 'Modifier : ' + title.textContent); }
+    }
+  };
+  var onRagEdit = function (event) {
+    if (event.target && event.target.closest && event.target.closest('#rag-settings-body form')) {
+      window.ragSvgSync();
+    }
+  };
+  document.addEventListener('input', onRagEdit);
+  document.addEventListener('change', onRagEdit);
+  window.ragSvgSync();
+  var ragBlocks = {
+    chunk: ['chunking_method', 'chunk_size', 'chunk_overlap'],
+    embed: ['embedding_model'],
+    retrieval: ['retrieval_mode', 'retrieval_candidates'],
+    rerank: ['reranker', 'mmr_lambda'],
+    answer: ['top_k'],
+    hnsw: ['hnsw_m', 'hnsw_ef_construction', 'hnsw_ef_search', 'hnsw_tombstone_rebuild_ratio', 'hnsw_memory_limit_mb', 'hnsw_recall_sample_rate']
+  };
+  window.ragOpenModal = function (key) {
+    var form = document.querySelector('#rag-settings-body form');
+    var dialog = document.getElementById('rag-edit-dialog');
+    var body = dialog ? dialog.querySelector('.rag-modal-body') : null;
+    if (!form || !dialog || !body || !ragBlocks[key]) { return; }
+    body.textContent = '';
+    ragBlocks[key].forEach(function (name) {
+      var source = form.querySelector('[name="' + name + '"]');
+      if (!source) { return; }
+      var clone = (source.closest('label') || source).cloneNode(true);
+      var field = clone.matches('[name]') ? clone : clone.querySelector('[name="' + name + '"]');
+      if (!field) { return; }
+      var sync = function () { source.value = field.value; window.ragSvgSync(); };
+      field.addEventListener('input', sync);
+      field.addEventListener('change', sync);
+      body.appendChild(clone);
+    });
+    dialog.showModal();
+  };
+  window.ragSaveModal = function (button) {
+    var dialog = button.closest('dialog');
+    var form = document.querySelector('#rag-settings-body form');
+    if (!dialog || !form) { return; }
+    var invalid = dialog.querySelector('.rag-modal-body :invalid');
+    if (invalid) { invalid.focus(); invalid.reportValidity(); return; }
+    dialog.close();
+    form.requestSubmit();
+  };
+  var onRagSvgClick = function (event) {
+    var hit = event.target && event.target.closest ? event.target.closest('#rag-settings-body svg [data-edit]') : null;
+    if (hit) { window.ragOpenModal(hit.getAttribute('data-edit')); }
+  };
+  document.addEventListener('click', onRagSvgClick);
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Enter' && event.key !== ' ') { return; }
+    var hit = event.target && event.target.closest ? event.target.closest('#rag-settings-body svg [data-edit]') : null;
+    if (hit) { event.preventDefault(); window.ragOpenModal(hit.getAttribute('data-edit')); }
+  });
+}
+</script>
+<dialog id="rag-edit-dialog" class="card doc-dialog">
+  <div class="log-head">
+    <h2>Modifier le paramètre</h2>
+    <button class="btn ghost small" type="button" onclick="this.closest('dialog').close()">Fermer</button>
+  </div>
+  <div class="rag-modal-body grid2"></div>
+  <p class="note">Les changements apparaissent dans le schéma. Cliquez sur « Enregistrer » pour les sauvegarder pour le projet.</p>
+  <button class="btn" type="button" onclick="window.ragSaveModal(this)">Enregistrer</button>
+</dialog>
+<style>
+  .rag-details > summary { cursor: pointer; color: var(--muted); font-size: .84rem; margin-top: 6px; }
+  .rag-details[open] > summary { margin-bottom: 14px; }
+</style>
 {{template "rag_index_card" .}}
 {{end}}
 
@@ -284,6 +413,7 @@
 <div class="card">
   <h3 class="card-title">Passages retrouvés</h3>
   <p class="muted hint">Question : {{.Question}}</p>
+  {{if .NoModel}}<p class="note">Aucune configuration active pour ce projet : la réponse du modèle est indisponible. Voici les passages retrouvés. <a href="/projects/{{.ProjectID}}">Activez une configuration</a> pour obtenir une réponse rédigée.</p>{{end}}
   {{if .Degraded}}<p class="note">Index indisponible : résultats obtenus par scan exact.</p>{{end}}
   {{range .Chunks}}
   <div class="source-chunk">
@@ -297,6 +427,148 @@
   <p class="muted">Aucun passage ne correspond à cette question.</p>
   {{end}}
 </div>
+{{end}}
+
+{{define "rag_settings_svg"}}
+{{$s := .Settings}}
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 392" width="100%" role="img" aria-labelledby="rag-settings-svg-title rag-settings-svg-desc" style="display:block;margin-bottom:14px">
+  <title id="rag-settings-svg-title">Paramétrage RAG du projet</title>
+  <desc id="rag-settings-svg-desc">Indexation : extraction automatique, découpage {{head (chunkingLabel $s.ChunkingMethod)}}, taille {{$s.ChunkSize}} caractères, chevauchement {{$s.ChunkOverlap}}, embedding {{$s.EmbeddingModel}}, stockage SQLite et index HNSW. Question : embedding avec le même modèle, récupération {{head (retrievalLabel $s.RetrievalMode)}} sur {{$s.RetrievalCandidates}} candidats, rerank {{head (rerankLabel $s.Reranker)}}, réponse avec top_k {{$s.TopK}} passages.</desc>
+  <style>
+    .rags-bg{fill:#10151b;stroke:#2a323d;stroke-width:1.2}
+    .rags-title{font:700 14px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#e6edf3}
+    .rags-sub{font:400 10.5px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#94a3b8}
+    .rags-row{font:700 10px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#7dd3fc;letter-spacing:1.3px}
+    .rags-node{stroke-width:1.4}
+    .rags-h{font:600 11.5px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#f1f5f9}
+    .rags-t{font:400 10px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#cbd5e1}
+    .rags-hnsw{font:400 10.5px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#cbd5e1}
+    .rags-flow{fill:none;stroke:#64748b;stroke-width:1.6}
+    .rags-ingest{fill:#134e4a;stroke:#5eead4}
+    .rags-query{fill:#1e3a8a;stroke:#93c5fd}
+    .rags-embed{fill:#4c1d95;stroke:#c4b5fd}
+    .rags-answer{fill:#065f46;stroke:#6ee7b7}
+    .rags-box{fill:#0f1a2d;stroke:#334155;stroke-width:1.2}
+    .rags-edit{cursor:pointer}
+    .rags-edit:hover{text-decoration:underline}
+  </style>
+  <defs>
+    <marker id="rags-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/></marker>
+  </defs>
+  <rect class="rags-bg" x="1" y="1" width="658" height="390" rx="10"/>
+  <text class="rags-title" x="18" y="29">Paramétrage RAG</text>
+  <text class="rags-sub" x="18" y="47">Ingestion et récupération appliquées aux prochains imports et questions.</text>
+
+  <text class="rags-row" x="18" y="72">INDEXATION</text>
+  <g class="rags-ingest"><rect class="rags-node" x="18" y="82" width="144" height="76" rx="8"/>
+    <text class="rags-h" x="30" y="105">Extraction</text>
+    <text class="rags-t" x="30" y="123">texte, PDF, image</text>
+    <text class="rags-t" x="30" y="138">OCR si image</text>
+  </g>
+  <line class="rags-flow" x1="164" y1="120" x2="175" y2="120" marker-end="url(#rags-arrow)"/>
+  <g class="rags-ingest" data-edit="chunk"><rect class="rags-node" x="178" y="82" width="144" height="76" rx="8"/>
+    <text class="rags-h" x="190" y="105">Découpage</text>
+    <text class="rags-t rags-edit" id="rag-svg-chunk-method" data-field="chunking_method" x="190" y="123">{{head (chunkingLabel $s.ChunkingMethod)}}</text>
+    <text class="rags-t rags-edit" id="rag-svg-chunk-size" data-field="chunk_size" x="190" y="138">{{$s.ChunkSize}} car. · chev. {{$s.ChunkOverlap}}</text>
+  </g>
+  <line class="rags-flow" x1="324" y1="120" x2="335" y2="120" marker-end="url(#rags-arrow)"/>
+  <g class="rags-embed" data-edit="embed"><rect class="rags-node" x="338" y="82" width="144" height="76" rx="8"/>
+    <text class="rags-h" x="350" y="105">Embedding</text>
+    <text class="rags-t rags-edit" id="rag-svg-embed" data-field="embedding_model" x="350" y="123">{{short $s.EmbeddingModel 21}}</text>
+    <text class="rags-t" x="350" y="138">un vecteur par passage</text>
+  </g>
+  <line class="rags-flow" x1="484" y1="120" x2="495" y2="120" marker-end="url(#rags-arrow)"/>
+  <g class="rags-ingest"><rect class="rags-node" x="498" y="82" width="144" height="76" rx="8"/>
+    <text class="rags-h" x="510" y="105">Stockage</text>
+    <text class="rags-t" x="510" y="123">SQLite + HNSW</text>
+    <text class="rags-t" x="510" y="138">par projet</text>
+  </g>
+
+  <text class="rags-row" x="18" y="186">QUESTION</text>
+  <g class="rags-query"><rect class="rags-node" x="18" y="196" width="112" height="78" rx="8"/>
+    <text class="rags-h" x="28" y="219">Question</text>
+    <text class="rags-t" x="28" y="237">texte de</text>
+    <text class="rags-t" x="28" y="252">l'utilisateur</text>
+  </g>
+  <line class="rags-flow" x1="132" y1="235" x2="142" y2="235" marker-end="url(#rags-arrow)"/>
+  <g class="rags-embed" data-edit="embed"><rect class="rags-node" x="145" y="196" width="112" height="78" rx="8"/>
+    <text class="rags-h" x="155" y="219">Embedding</text>
+    <text class="rags-t rags-edit" id="rag-svg-embed-query" data-field="embedding_model" x="155" y="237">{{short $s.EmbeddingModel 15}}</text>
+    <text class="rags-t" x="155" y="252">même modèle</text>
+  </g>
+  <line class="rags-flow" x1="259" y1="235" x2="269" y2="235" marker-end="url(#rags-arrow)"/>
+  <g class="rags-query" data-edit="retrieval"><rect class="rags-node" x="272" y="196" width="112" height="78" rx="8"/>
+    <text class="rags-h" x="282" y="219">Récupération</text>
+    <text class="rags-t rags-edit" id="rag-svg-retrieval" data-field="retrieval_mode" x="282" y="237">{{head (retrievalLabel $s.RetrievalMode)}}</text>
+    <text class="rags-t rags-edit" id="rag-svg-candidates" data-field="retrieval_candidates" x="282" y="252">{{$s.RetrievalCandidates}} candidats</text>
+  </g>
+  <line class="rags-flow" x1="386" y1="235" x2="396" y2="235" marker-end="url(#rags-arrow)"/>
+  <g class="rags-query" data-edit="rerank"><rect class="rags-node" x="399" y="196" width="112" height="78" rx="8"/>
+    <text class="rags-h" x="409" y="219">Rerank</text>
+    <text class="rags-t rags-edit" id="rag-svg-rerank" data-field="reranker" x="409" y="237">{{head (rerankLabel $s.Reranker)}}</text>
+    <text class="rags-t rags-edit" id="rag-svg-rerank-detail" data-field="{{if eq $s.Reranker "mmr"}}mmr_lambda{{else}}reranker{{end}}" x="409" y="252">{{if eq $s.Reranker "mmr"}}λ {{$s.MMRLambda}}{{else if eq $s.Reranker "lexical"}}score + mots{{else}}ordre initial{{end}}</text>
+  </g>
+  <line class="rags-flow" x1="513" y1="235" x2="523" y2="235" marker-end="url(#rags-arrow)"/>
+  <g class="rags-answer" data-edit="answer"><rect class="rags-node" x="526" y="196" width="112" height="78" rx="8"/>
+    <text class="rags-h" x="536" y="219">Réponse</text>
+    <text class="rags-t rags-edit" id="rag-svg-topk" data-field="top_k" x="536" y="237">top_k {{$s.TopK}} passages</text>
+    <text class="rags-t" x="536" y="252">texte + sources</text>
+  </g>
+
+  <g data-edit="hnsw">
+    <rect class="rags-box" x="18" y="288" width="624" height="88" rx="8"/>
+    <text class="rags-h" x="32" y="312">Index HNSW</text>
+    <text class="rags-hnsw rags-edit" id="rag-svg-hnsw-m" data-field="hnsw_m" x="32" y="336">M {{$s.HNSWM}} liens</text>
+    <text class="rags-hnsw rags-edit" id="rag-svg-efc" data-field="hnsw_ef_construction" x="240" y="336">efConstruction {{$s.HNSWEfConstruction}}</text>
+    <text class="rags-hnsw rags-edit" id="rag-svg-efs" data-field="hnsw_ef_search" x="448" y="336">efSearch {{$s.HNSWEfSearch}}</text>
+    <text class="rags-hnsw rags-edit" id="rag-svg-rebuild" data-field="hnsw_tombstone_rebuild_ratio" x="32" y="360">Reconstruction {{$s.HNSWTombstoneRebuildRatio}}</text>
+    <text class="rags-hnsw rags-edit" id="rag-svg-memory" data-field="hnsw_memory_limit_mb" x="240" y="360">Mémoire max {{$s.HNSWMemoryLimitMB}} Mo</text>
+    <text class="rags-hnsw rags-edit" id="rag-svg-recall" data-field="hnsw_recall_sample_rate" x="448" y="360">Rappel échantillonné {{$s.HNSWRecallSampleRate}}</text>
+  </g>
+</svg>
+{{end}}
+
+{{define "rag_upload_progress"}}
+<div id="rag-upload-status"{{if not .Done}} hx-get="/rag/upload/status?project_id={{.ProjectID}}&task_id={{.Task.TaskID}}" hx-trigger="load delay:900ms" hx-target="#rag-upload-status" hx-swap="outerHTML"{{end}}>
+  <p class="muted hint">Import de « {{.Task.FileName}} » — {{.StatusLabel}}<span class="htmx-indicator muted hint"> · actualisation…</span></p>
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 104" width="100%" role="img" aria-labelledby="rag-upload-svg-title rag-upload-svg-desc" style="display:block;margin:6px 0 10px">
+    <title id="rag-upload-svg-title">Étapes de l'import</title>
+    <desc id="rag-upload-svg-desc">{{.StatusLabel}} : {{range $i, $step := .Steps}}{{if $i}} puis {{end}}{{$step.Label}} ({{$step.StateLabel}}){{end}}.</desc>
+    <style>
+      .ragu-box{stroke-width:1.5}
+      .ragu-done{fill:#065f46;stroke:#6ee7b7}
+      .ragu-active{fill:#1e3a8a;stroke:#93c5fd}
+      .ragu-failed{fill:#7f1d1d;stroke:#fca5a5}
+      .ragu-pending{fill:#1a212a;stroke:#3a4452}
+      .ragu-mark{font:700 13px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#f8fafc;text-anchor:middle}
+      .ragu-label{font:600 11px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#f1f5f9;text-anchor:middle}
+      .ragu-step{font:600 9.5px system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;fill:#94a3b8;text-anchor:middle}
+      .ragu-flow{fill:none;stroke:#64748b;stroke-width:1.6}
+    </style>
+    <defs>
+      <marker id="ragu-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/></marker>
+    </defs>
+    {{range $i, $step := .Steps}}
+    <g>
+      <rect class="ragu-box {{$step.State}}" x="{{$step.X}}" y="24" width="116" height="62" rx="8"/>
+      <text class="ragu-mark" x="{{$step.CX}}" y="42">{{$step.Mark}}</text>
+      <text class="ragu-label" x="{{$step.CX}}" y="61">{{$step.Label}}</text>
+      <text class="ragu-step" x="{{$step.CX}}" y="77">{{$step.StateLabel}}</text>
+      {{if lt $i 4}}<line class="ragu-flow" x1="{{$step.EndX}}" y1="55" x2="{{$step.NextX}}" y2="55" marker-end="url(#ragu-arrow)"/>{{end}}
+    </g>
+    {{end}}
+  </svg>
+  {{if eq .Task.Status "failed"}}
+  <div class="toast error" role="alert"><strong>Erreur :</strong> {{.Task.Error}}</div>
+  {{if .Task.Retryable}}
+  <button class="btn small" type="button" hx-post="/rag/upload/retry?project_id={{.ProjectID}}&task_id={{.Task.TaskID}}" hx-target="#rag-upload-status" hx-swap="outerHTML">Réessayer</button>
+  {{else}}
+  <p class="note">Cette erreur ne peut pas être reprise automatiquement : corrigez le fichier ou les paramètres, puis importez-le à nouveau.</p>
+  {{end}}
+  {{end}}
+  {{if .Done}}<div class="toast ok" role="status">Document « {{.Task.FileName}} » indexé ({{.Task.ChunksIndexed}} passages).</div>{{end}}
+</div>
+{{if .Docs}}<div id="rag-documents" hx-swap-oob="innerHTML">{{template "rag_documents_body" .Docs}}</div>{{end}}
 {{end}}
 
 {{define "rag_document_chunks"}}

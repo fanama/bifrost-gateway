@@ -38,8 +38,19 @@ type ChatResult struct {
 	// de la configuration, sauf surcharge de la requete. Vide signifie que le
 	// provider a applique son defaut.
 	ReasoningEffort string
+	// ToolCalls reprend les outils demandes par le modele pour ce tour. Un tour
+	// qui en porte n'a pas de texte : le client les execute puis rappelle.
+	ToolCalls []domain.ToolCall
+	// FinishReason reprend l'arret annonce par le provider (stop, length,
+	// tool_calls). Vide quand le provider n'en annonce aucun.
+	FinishReason string
 }
 
+// Send envoie un tour utilisateur ajoute a un historique.
+//
+// C'est l'interface des clients qui ne construisent qu'un message a la fois
+// (l'UI web). Une conversation d'agent, elle, arrive deja construite avec ses
+// appels d'outil et leurs resultats : elle passe par SendMessages.
 func (u *ChatUseCase) Send(
 	ctx context.Context,
 	cfgID string,
@@ -47,7 +58,22 @@ func (u *ChatUseCase) Send(
 	message string,
 	opts *domain.RequestOptions,
 ) (ChatResult, error) {
-	cfg, messages, enriched, err := u.prepare(ctx, cfgID, history, message, opts)
+	messages, err := conversation(history, message)
+	if err != nil {
+		return ChatResult{}, err
+	}
+	return u.SendMessages(ctx, cfgID, messages, opts)
+}
+
+// SendMessages envoie une conversation deja construite, roles et appels
+// d'outil compris.
+func (u *ChatUseCase) SendMessages(
+	ctx context.Context,
+	cfgID string,
+	messages []domain.ChatMessage,
+	opts *domain.RequestOptions,
+) (ChatResult, error) {
+	cfg, prepared, enriched, err := u.prepare(ctx, cfgID, messages, opts)
 	if err != nil {
 		return ChatResult{}, err
 	}
@@ -58,10 +84,12 @@ func (u *ChatUseCase) Send(
 	}
 
 	return ChatResult{
-		Messages:        append(messages, domain.ChatMessage{Role: "assistant", Content: reply.Content}),
+		Messages:        withAssistant(prepared, reply),
 		Model:           reply.Model,
 		RequestedModel:  cfg.Model,
 		ReasoningEffort: cfg.EffectiveReasoningEffort(),
+		ToolCalls:       reply.ToolCalls,
+		FinishReason:    reply.FinishReason,
 	}, nil
 }
 
@@ -77,7 +105,22 @@ func (u *ChatUseCase) Stream(
 	message string,
 	opts *domain.RequestOptions,
 ) (<-chan domain.StreamEvent, error) {
-	cfg, _, enriched, err := u.prepare(ctx, cfgID, history, message, opts)
+	messages, err := conversation(history, message)
+	if err != nil {
+		return nil, err
+	}
+	return u.StreamMessages(ctx, cfgID, messages, opts)
+}
+
+// StreamMessages streame une conversation deja construite, y compris les
+// appels d'outil : le client peut ainsi executer un outil des la fin du flux.
+func (u *ChatUseCase) StreamMessages(
+	ctx context.Context,
+	cfgID string,
+	messages []domain.ChatMessage,
+	opts *domain.RequestOptions,
+) (<-chan domain.StreamEvent, error) {
+	cfg, _, enriched, err := u.prepare(ctx, cfgID, messages, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -85,15 +128,14 @@ func (u *ChatUseCase) Stream(
 	return domain.StreamFrom(ctx, u.llm, cfg, enriched)
 }
 
-// prepare factorise la partie commune a Send et Stream : resolution de la
-// configuration, validation du message, fenetre d'historique et enrichissement.
-// Les deux chemins doivent envoyer exactement la meme conversation au provider,
-// sinon un meme prompt repondrait differemment selon le mode.
+// prepare factorise la partie commune a l'envoi et au flux : resolution de la
+// configuration, fenetre d'historique et enrichissement. Les deux chemins
+// doivent envoyer exactement la meme conversation au provider, sinon un meme
+// prompt repondrait differemment selon le mode.
 func (u *ChatUseCase) prepare(
 	ctx context.Context,
 	cfgID string,
-	history []domain.ChatMessage,
-	message string,
+	messages []domain.ChatMessage,
 	opts *domain.RequestOptions,
 ) (*domain.ChatConfig, []domain.ChatMessage, []domain.ChatMessage, error) {
 	stored, err := u.configs.Get(ctx, cfgID)
@@ -108,28 +150,54 @@ func (u *ChatUseCase) prepare(
 		return nil, nil, nil, err
 	}
 
-	message = strings.TrimSpace(message)
-	if message == "" {
-		return nil, nil, nil, &domain.ValidationError{Fields: []string{"message"}}
+	if len(messages) == 0 {
+		return nil, nil, nil, &domain.ValidationError{Fields: []string{"messages"}}
 	}
 
-	messages := conversation(history, message)
-	enriched, err := u.enrich.Enrich(enrichmentRequest(cfg, messages))
+	windowed := window(messages)
+	enriched, err := u.enrich.Enrich(enrichmentRequest(cfg, windowed))
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return cfg, messages, enriched.Messages, nil
+	return cfg, windowed, enriched.Messages, nil
 }
 
-// conversation keeps the most recent history entries and appends the new user
-// message.
-func conversation(history []domain.ChatMessage, message string) []domain.ChatMessage {
-	if len(history) > maxHistory {
-		history = history[len(history)-maxHistory:]
+// conversation valide le message puis l'ajoute a l'historique.
+func conversation(history []domain.ChatMessage, message string) ([]domain.ChatMessage, error) {
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return nil, &domain.ValidationError{Fields: []string{"message"}}
 	}
-	messages := make([]domain.ChatMessage, 0, len(history)+1)
-	messages = append(messages, history...)
-	return append(messages, domain.ChatMessage{Role: "user", Content: message})
+
+	windowed := window(history)
+	messages := make([]domain.ChatMessage, len(windowed), len(windowed)+1)
+	copy(messages, windowed)
+	return append(messages, domain.ChatMessage{Role: "user", Content: message}), nil
+}
+
+// window keeps the most recent history entries. It never starts on an orphan
+// tool result: without the assistant call that produced it, the provider would
+// reject the conversation.
+func window(messages []domain.ChatMessage) []domain.ChatMessage {
+	if len(messages) > maxHistory {
+		messages = messages[len(messages)-maxHistory:]
+	}
+	for len(messages) > 1 && messages[0].Role == "tool" {
+		messages = messages[1:]
+	}
+	return messages
+}
+
+// withAssistant rend l'historique complete en y ajoutant la reponse, appels
+// d'outil compris, sans ecrire dans la tranche de l'appelant.
+func withAssistant(messages []domain.ChatMessage, reply domain.LLMResult) []domain.ChatMessage {
+	out := make([]domain.ChatMessage, len(messages), len(messages)+1)
+	copy(out, messages)
+	return append(out, domain.ChatMessage{
+		Role:      "assistant",
+		Content:   reply.Content,
+		ToolCalls: reply.ToolCalls,
+	})
 }
 
 // enrichmentRequest mirrors the resolved configuration into the payload the

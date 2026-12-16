@@ -122,26 +122,44 @@ paths:
           $ref: '#/components/responses/Unauthorized'
     post:
       tags: [rag]
-      summary: Indexe un document (ingestion synchrone)
+      summary: Indexe un document ou un lot (sync, async ou 207)
       description: |
         Accepte un fichier texte, Markdown, CSV, JSON, log, YAML, XML, HTML, un
         PDF (couche texte convertie en Markdown : titres, listes, paragraphes)
         ou une image (PNG, JPEG, WebP, GIF, BMP, TIFF). Une image est transcrite par le modele de vision de la
         configuration active du projet ; sans configuration active, l'upload
-        echoue. Les formats bureautiques (Office) sont refuses.        Le document, ses
-        passages et l'index HNSW du projet sont mis a jour avant la reponse 201.
+        echoue. Les formats bureautiques (Office) sont refuses.
+
+        Par defaut l'ingestion est synchrone (201). Avec `?async=true` (ou le
+        champ de formulaire `async`), le fichier est mis en file d'attente et
+        la reponse est 202 avec une tache a suivre sur `/v1/rag/tasks/{id}` ou
+        en SSE sur `/v1/rag/tasks/stream`. Un lot s'envoie en repetant le champ
+        `files` ; la reponse est 207 avec un resultat par fichier, un fichier
+        refuse ne faisant pas echouer les autres.
       operationId: uploadRAGDocument
+      parameters:
+        - name: async
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: Met l'ingestion en file d'attente (reponse 202).
       requestBody:
         required: true
         content:
           multipart/form-data:
             schema:
               type: object
-              required: [file]
               properties:
                 file:
                   type: string
                   format: binary
+                files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  description: Lot de fichiers (reponse 207, 20 fichiers maximum).
                 model:
                   type: string
                   description: Modele d'embedding ; vide = local-embedding.
@@ -155,6 +173,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RAGDocument'
+        '202':
+          description: Upload accepte et mis en file d'attente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RAGIngestionTask'
+        '207':
+          description: Resultat d'un lot, un element par fichier
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RAGBatchUpload'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -233,6 +263,91 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /v1/rag/tasks:
+    get:
+      tags: [rag]
+      summary: Liste les taches d'ingestion du projet
+      operationId: listRAGTasks
+      responses:
+        '200':
+          description: Taches du projet, de la plus recente a la plus ancienne
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RAGTaskList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/rag/tasks/stream:
+    get:
+      tags: [rag]
+      summary: Flux SSE des taches d'ingestion du projet
+      description: |
+        Envoie un evenement `snapshot` (liste des taches), puis un evenement
+        `task` a chaque transition, et un commentaire keep-alive toutes les 15 s.
+      operationId: streamRAGTasks
+      responses:
+        '200':
+          description: Flux text/event-stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/rag/tasks/{id}:
+    get:
+      tags: [rag]
+      summary: Etat d'une tache d'ingestion
+      operationId: getRAGTask
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Etat de la tache
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RAGIngestionTask'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v1/rag/tasks/{id}/retry:
+    post:
+      tags: [rag]
+      summary: Relance une tache en echec
+      description: |
+        La tache repart en file d'attente et reprend a l'etape ou elle a echoue,
+        en reutilisant les artefacts deja produits. Refusee (409) si la tache
+        n'est pas en echec ou n'est pas relancable.
+      operationId: retryRAGTask
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '202':
+          description: Tache remise en file d'attente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RAGIngestionTask'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Tache non relancable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/rag/index/status:
     get:
       tags: [rag]
@@ -631,6 +746,10 @@ components:
         system_prompt:
           type: string
           description: Consigne additionnelle ; vide = consigne enregistree dans les parametres RAG du projet.
+        score_threshold:
+          type: number
+          format: double
+          description: Ecarte les passages dont le score final est inferieur a ce seuil (optionnel).
     RAGSource:
       type: object
       required: [document_id, file_name, chunk_index, score]
@@ -696,6 +815,86 @@ components:
         index_state:
           type: string
           enum: [disabled, cold, building, ready, degraded, over_capacity]
+    RAGIngestionTask:
+      type: object
+      required: [task_id, project_id, file_name, status, stage, chunks_indexed, attempts, retryable, created_at, updated_at]
+      properties:
+        task_id:
+          type: string
+        project_id:
+          type: string
+        file_name:
+          type: string
+        content_type:
+          type: string
+        size_bytes:
+          type: integer
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        stage:
+          type: string
+          enum: [upload, extract, chunk, embed, index]
+        chunks_indexed:
+          type: integer
+        document_id:
+          type: string
+        attempts:
+          type: integer
+        error:
+          type: string
+        retryable:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RAGTaskList:
+      type: object
+      required: [tasks, total]
+      properties:
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/RAGIngestionTask'
+        total:
+          type: integer
+    RAGBatchUpload:
+      type: object
+      required: [results, indexed, queued, failed, rejected, message]
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              file_name:
+                type: string
+              status:
+                type: string
+                enum: [succeeded, queued, failed, rejected]
+              size_bytes:
+                type: integer
+              task_id:
+                type: string
+              document_id:
+                type: string
+              chunks_indexed:
+                type: integer
+              error:
+                type: string
+        indexed:
+          type: integer
+        queued:
+          type: integer
+        failed:
+          type: integer
+        rejected:
+          type: integer
+        message:
+          type: string
     RAGIndexParams:
       type: object
       properties:

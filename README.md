@@ -23,6 +23,11 @@ before each call.
   RAG test bench; server-rendered fragments with no external JavaScript bundle.
 - **Business enrichment** — system-prompt injection, default model selection,
   strict response formats and generation parameters.
+- **Tool and function calling** — `tools`, `tool_choice` and
+  `parallel_tool_calls` are forwarded to the provider, and the model's
+  `tool_calls` are returned untouched (streamed or not) so an agent can execute
+  them and resume the conversation. Tool definitions are per request and never
+  persisted.
 - **Multi-tenant projects** — every configuration belongs to a project; API
   keys are scoped to a project and authenticate `/v1/*` calls against that
   project's active configuration.
@@ -33,7 +38,11 @@ before each call.
   (parsed into Markdown) and images (OCR through the project's vision model),
   an in-memory HNSW index rebuilt from the stored vectors with an exact-scan
   fallback, and cited answers grounded in the retrieved passages under
-  `/v1/rag/*`.
+  `/v1/rag/*`. The Open-RAG pipeline is integrated: ten chunking strategies
+  (fixed, sentence, Markdown, semantic, recursive, structural, parent-child,
+  late, graph and agentic), hybrid BM25/RRF retrieval, MMR and lexical
+  reranking, a `score_threshold`, asynchronous ingestion tasks with retry and
+  an SSE stream, plus `207` batch uploads.
 - **Tier routing and failover** — a local classifier picks `fast`, `balanced`
   or `frontier`; provider saturation moves the request up the ladder and cools
   the failing tier down.
@@ -185,6 +194,19 @@ flowchart TD
 - **LSP** — every adapter (SQLite, cache, router, Bifrost, ONNX) is
   substitutable for its port and exercised by contract tests.
 
+## Use cases
+
+![Bridge Gateway use cases: chat, retrieval-augmented generation and tool calling](docs/usecases.svg)
+
+One gateway, three request shapes. The diagram is a standalone SVG at
+[`docs/usecases.svg`](docs/usecases.svg).
+
+| Use case | Entry point | What the gateway adds |
+|---|---|---|
+| **Chat** | `POST /v1/chat/completions` | Project authentication, the active configuration, system prompt and defaults, then a provider call — JSON or SSE. |
+| **RAG** | `POST /v1/rag/documents`, `/v1/rag/query`, `/v1/rag/search`, `/v1/rag/tasks/*` | Extraction, chunking (10 strategies), embeddings, HNSW retrieval (hybrid, MMR or lexical reranking), optional async tasks with retry/SSE and an answer grounded in the project's corpus with citations. |
+| **Tools** | `POST /v1/chat/completions` with `tools` | Definitions are forwarded untouched, the model's `tool_calls` come back to the caller, who executes them and replays the result in a second turn. |
+
 ## Project structure
 
 ```
@@ -195,7 +217,7 @@ flowchart TD
 ├── wiring.go               # LLM decorators, provider seeding, helpers
 ├── config.yaml             # models, cache, routing, classifier
 ├── domain/
-│   ├── chat/               # ChatRequest, StreamOptions, EnrichmentService
+│   ├── chat/               # ChatRequest, tool calls, StreamOptions, EnrichmentService
 │   ├── config/             # ChatConfig, validation, JSON Schema builder
 │   ├── embedding/          # embedding request/response, choices
 │   ├── errs/               # typed error taxonomy and stable codes
@@ -400,6 +422,7 @@ NULL)` with JSON payloads and JSON indexes on filtered fields:
 | `rag_settings` | Per-project RAG parameters (embedding model, top_k, chunking, prompt) |
 | `rag_documents` | Indexed RAG documents |
 | `rag_chunks` | Embedded passages and vectors |
+| `rag_tasks` | Asynchronous ingestion tasks |
 
 ```mermaid
 erDiagram
@@ -523,6 +546,106 @@ curl -N -X POST 'http://localhost:4000/v1/chat/completions' \
 The stream is server-sent events. The final usage frame is separate from the
 content frames, matching the OpenAI contract.
 
+### Tool calling
+
+The gateway forwards tool definitions and returns the calls the model asks for;
+it never executes a tool itself. The client runs the call and sends the result
+back, so the loop stays under the caller's control.
+
+| Request field | Accepted shape |
+|---|---|
+| `tools` | `[{"type":"function","function":{"name","description","parameters","strict"}}]`; `parameters` is a JSON Schema passed through unrewritten |
+| `tool_choice` | `"auto"`, `"none"`, `"required"`, or `{"type":"function","function":{"name":"..."}}` |
+| `parallel_tool_calls` | boolean |
+
+Messages accept `tool_calls` on an `assistant` turn and `tool_call_id` (plus an
+optional `name`) on a `tool` turn, so a complete agent transcript can be
+replayed as-is.
+
+First turn — the model asks for a tool:
+
+```bash
+curl -X POST 'http://localhost:4000/v1/chat/completions' \
+  -H 'Authorization: Bearer sk-bridge-XXXX' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "gemma4:e4b",
+    "messages": [{"role": "user", "content": "Read the file a."}],
+    "tools": [{
+      "type": "function",
+      "function": {
+        "name": "read_file",
+        "description": "Read a file from the workspace",
+        "parameters": {
+          "type": "object",
+          "properties": {"path": {"type": "string"}},
+          "required": ["path"]
+        }
+      }
+    }],
+    "tool_choice": "auto"
+  }'
+```
+
+```json
+{
+  "choices": [{
+    "index": 0,
+    "message": {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [{
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "read_file", "arguments": "{\"path\":\"a\"}"}
+      }]
+    },
+    "finish_reason": "tool_calls"
+  }]
+}
+```
+
+The arguments are the JSON the model produced; the bridge does not parse or
+rewrite them. An assistant turn that only calls tools keeps an empty `content`,
+which is what providers expect.
+
+Second turn — the tool result goes back into the same conversation, with the
+assistant call that produced it and the original tool definitions:
+
+```json
+{
+  "model": "gemma4:e4b",
+  "messages": [
+    {"role": "user", "content": "Read the file a."},
+    {"role": "assistant", "content": "", "tool_calls": [{
+      "id": "call_1", "type": "function",
+      "function": {"name": "read_file", "arguments": "{\"path\":\"a\"}"}
+    }]},
+    {"role": "tool", "tool_call_id": "call_1", "content": "content of a"}
+  ],
+  "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}]
+}
+```
+
+With `"stream": true`, calls arrive as OpenAI deltas: the name in the first
+fragment, then the arguments by pieces, each tagged with its `index` so a
+client can rebuild parallel calls. A final frame carries
+`"finish_reason":"tool_calls"`, and `[DONE]` closes the stream.
+
+Behaviour to keep in mind:
+
+- tool definitions belong to the request, not to the stored project
+  configuration: they are not persisted and do not appear in the UI;
+- a request that carries tools bypasses the LLM response cache, since the
+  decision depends on state the client just observed;
+- the history window keeps the last 40 messages and drops leading `tool`
+  messages, because a result without its assistant call is rejected by
+  providers;
+- `finish_reason` is the provider's own value when it announces one, otherwise
+  `tool_calls` when calls are present and `stop` when none are;
+- the master-key path stays a dry-run enrichment echo and does not call a
+  provider, so tools work through a project API key.
+
 ### Embeddings
 
 ```bash
@@ -558,7 +681,26 @@ curl -X POST http://localhost:4000/v1/rag/query \
 
 `GET /v1/rag/documents` lists the corpus, `DELETE /v1/rag/documents/{id}`
 removes a document, and `POST /v1/rag/search` returns passages without calling
-the model. The same workflow is available in the web UI under **RAG Test**;
+the model; it accepts an optional `score_threshold` to drop low-scoring
+passages. Async uploads return `202` and a task to follow on
+`GET /v1/rag/tasks/{id}`, `POST /v1/rag/tasks/{id}/retry` (resumes from the
+failed stage) and the SSE stream `GET /v1/rag/tasks/stream`. Repeat the `files`
+field to send a batch; the answer is `207` with one result per file, so one
+refused file does not fail the others.
+
+```bash
+# Asynchronous ingestion, then poll the task
+curl -X POST 'http://localhost:4000/v1/rag/documents?async=true' \
+  -H 'Authorization: Bearer sk-bridge-XXXX' -F 'file=@notes.txt'
+curl http://localhost:4000/v1/rag/tasks/<task_id> \
+  -H 'Authorization: Bearer sk-bridge-XXXX'
+
+# Batch (207)
+curl -X POST http://localhost:4000/v1/rag/documents \
+  -H 'Authorization: Bearer sk-bridge-XXXX' -F 'files=@a.pdf' -F 'files=@b.md'
+```
+
+The same workflow is available in the web UI under **RAG Test**;
 embedding model, `top_k`, chunking and extra instructions are configured per
 project under **RAG Paramètres**. Every `/v1/rag/*` call requires a project API
 key: the project is derived from that token, and the master key is rejected.
@@ -588,9 +730,16 @@ snapping back to the nearest paragraph or line boundary. `sentence` keeps
 sentences and paragraphs whole and groups them up to the target. `markdown`
 splits on Markdown headings (fenced code aside) and prefixes every passage with
 its heading. `semantic` embeds each sentence and groups neighbours whose
-vectors are close, at the cost of one extra embedding batch per upload. A
-hierarchical method would need several indexes per document, which the current
-single-index retrieval does not model.
+vectors are close, at the cost of one extra embedding batch per upload.
+`recursive` splits on the coarsest separator that fits (paragraph, line,
+sentence, word, character). `structural` tracks the Markdown/HTML heading
+hierarchy and prefixes each passage with the full path (`Guide › Install`).
+`parent_child` indexes small child passages while keeping the parent text for
+the prompt. `late` blends the whole-document vector into each passage vector
+(weight 0.3). `graph` attaches the RDF facts each passage states (entities,
+types, descriptions and relations, serialized as N-Triples) and includes them
+in the prompt. `agentic` asks the project's active chat model to split the
+document into coherent passages, one request per 6000-character window.
 
 Retrieval is the second configurable stage. `dense` ranks passages with the
 HNSW graph (or the exact cosine scan). `hybrid` also scores the same passages
@@ -599,8 +748,10 @@ Fusion, so an acronym, a part number or a quoted reference is not lost between
 semantically close passages. An optional `mmr` reranker then reorders the
 candidate pool to remove redundancy: `mmr_lambda` weights relevance against
 diversity (0.1 to 1, default 0.7), and `retrieval_candidates` sizes the pool
-fetched before that stage (at least `top_k`). Every stage is stored per project
-and shown on the settings page as the active chain.
+fetched before that stage (at least `top_k`). `lexical` replaces each score
+with a blend of the retrieval score and a lexical overlap score (term
+coverage, term frequency, exact phrase and file-name match). Every stage is
+stored per project and shown on the settings page as the active chain.
 
 Retrieval uses a per-project, in-memory HNSW graph built from the stored
 vectors. The graph is rebuilt from SQLite after a restart, updated by

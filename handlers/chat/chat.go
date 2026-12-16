@@ -85,23 +85,21 @@ func (h *ChatHandler) handleProjectRequest(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	messages := req.Messages
-	history := messages[:len(messages)-1]
-	last := messages[len(messages)-1]
-
-	result, err := h.chat.Send(r.Context(), cfg.ID, history, last.Content, domain.OptionsFrom(req))
+	// La conversation part entiere : un tour d'agent arrive avec ses appels
+	// d'outil et leurs resultats, qu'un decoupage en (historique, message)
+	// reduirait a un simple message utilisateur.
+	result, err := h.chat.SendMessages(r.Context(), cfg.ID, req.Messages, domain.OptionsFrom(req))
 	if err != nil {
 		httpx.WriteDomainError(w, err)
 		return
 	}
 
-	reply := ""
-	if msgs := result.Messages; len(msgs) > 0 {
-		reply = msgs[len(msgs)-1].Content
-	}
-
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(buildCompletionResponse(result.Model, reply))
+	_ = json.NewEncoder(w).Encode(buildCompletionResponse(
+		result.Model,
+		replyMessage(result),
+		completionFinishReason(result),
+	))
 }
 
 // HandleHealth responds to liveness, readiness, and connection probes.

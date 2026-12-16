@@ -9,10 +9,11 @@ import (
 )
 
 type queryRequest struct {
-	Question     string `json:"question"`
-	Model        string `json:"model,omitempty"`
-	TopK         int    `json:"top_k,omitempty"`
-	SystemPrompt string `json:"system_prompt,omitempty"`
+	Question       string  `json:"question"`
+	Model          string  `json:"model,omitempty"`
+	TopK           int     `json:"top_k,omitempty"`
+	SystemPrompt   string  `json:"system_prompt,omitempty"`
+	ScoreThreshold float64 `json:"score_threshold,omitempty"`
 }
 
 type searchHit struct {
@@ -88,5 +89,6 @@ func (q *queryRequest) options() application.RAGQueryOptions {
 		EmbeddingModel: q.Model,
 		TopK:           q.TopK,
 		SystemPrompt:   q.SystemPrompt,
+		ScoreThreshold: q.ScoreThreshold,
 	}
 }

@@ -84,6 +84,7 @@ func (s *Service) searchWithSettings(
 	if err != nil {
 		return nil, err
 	}
+	chunks = domainrag.FilterByMinScore(chunks, opts.ScoreThreshold)
 	return &domainrag.SearchResult{Chunks: chunks, Degraded: degraded, IndexState: state}, nil
 }
 

@@ -68,11 +68,7 @@ func toDomainEmbeddingUsage(usage *schemas.BifrostLLMUsage) domain.EmbeddingUsag
 func toBifrostMessages(messages []domain.ChatMessage) []schemas.ChatMessage {
 	out := make([]schemas.ChatMessage, 0, len(messages))
 	for _, m := range messages {
-		content := m.Content
-		out = append(out, schemas.ChatMessage{
-			Role:    schemas.ChatMessageRole(m.Role),
-			Content: &schemas.ChatMessageContent{ContentStr: &content},
-		})
+		out = append(out, toBifrostMessage(m))
 	}
 	return out
 }
@@ -86,36 +82,36 @@ func streamChunkError(chunk *schemas.BifrostStreamChunk) error {
 	return formatBifrostError(chunk.BifrostError)
 }
 
-// streamChunkDelta extrait le texte incremental d'un fragment. ok vaut false
-// quand le fragment ne porte rien d'utile : les providers emettent des
-// fragments vides (role seul, heartbeats) qui ne doivent pas produire de delta.
-func streamChunkDelta(chunk *schemas.BifrostStreamChunk) (delta, role string, ok bool) {
+// streamChunkText extrait le texte incremental et le role d'un fragment.
+func streamChunkText(chunk *schemas.BifrostStreamChunk) (delta, role string) {
+	delta = streamChunkDelta(chunk)
+	if choice := streamChoice(chunk); choice != nil && choice.Delta.Role != nil {
+		role = *choice.Delta.Role
+	}
+	return delta, role
+}
+
+func streamChunkDelta(chunk *schemas.BifrostStreamChunk) string {
+	choice := streamChoice(chunk)
+	if choice == nil || choice.Delta.Content == nil {
+		return ""
+	}
+	return *choice.Delta.Content
+}
+
+func streamChoice(chunk *schemas.BifrostStreamChunk) *schemas.ChatStreamResponseChoice {
 	if chunk == nil || chunk.BifrostChatResponse == nil {
-		return "", "", false
+		return nil
 	}
 	choices := chunk.BifrostChatResponse.Choices
-	if len(choices) == 0 {
-		return "", "", false
+	if len(choices) == 0 || choices[0].ChatStreamResponseChoice == nil {
+		return nil
 	}
-	streamChoice := choices[0].ChatStreamResponseChoice
-	if streamChoice == nil || streamChoice.Delta == nil {
-		return "", "", false
+	choice := choices[0].ChatStreamResponseChoice
+	if choice.Delta == nil {
+		return nil
 	}
-
-	delta = ""
-	if streamChoice.Delta.Content != nil {
-		delta = *streamChoice.Delta.Content
-	}
-	if streamChoice.Delta.Role != nil {
-		role = *streamChoice.Delta.Role
-	}
-
-	// Un fragment qui ne porte ni texte ni role est un keepalive : le relayer
-	// produirait des choices vides chez le client.
-	if delta == "" && role == "" {
-		return "", "", false
-	}
-	return delta, role, true
+	return choice
 }
 
 func chatParams(cfg *domain.ChatConfig) *schemas.ChatParameters {
@@ -125,6 +121,9 @@ func chatParams(cfg *domain.ChatConfig) *schemas.ChatParameters {
 		MaxCompletionTokens: cfg.MaxTokens,
 		FrequencyPenalty:    cfg.FrequencyPenalty,
 		PresencePenalty:     cfg.PresencePenalty,
+		Tools:               toBifrostTools(cfg.Tools),
+		ToolChoice:          toBifrostToolChoice(cfg.ToolChoice),
+		ParallelToolCalls:   cfg.ParallelToolCalls,
 	}
 	if m := cfg.ResponseFormatMap(); m != nil {
 		v := any(m)
@@ -141,7 +140,10 @@ func chatParams(cfg *domain.ChatConfig) *schemas.ChatParameters {
 		params.FrequencyPenalty == nil &&
 		params.PresencePenalty == nil &&
 		params.ResponseFormat == nil &&
-		params.Reasoning == nil {
+		params.Reasoning == nil &&
+		params.Tools == nil &&
+		params.ToolChoice == nil &&
+		params.ParallelToolCalls == nil {
 		return nil
 	}
 	return params

@@ -40,7 +40,10 @@ func NewCachedLLMProvider(inner domain.LLMProvider, cache domain.Cache, ttl time
 }
 
 func (p *CachedLLMProvider) Chat(ctx context.Context, cfg *domain.ChatConfig, messages []domain.ChatMessage) (domain.LLMResult, error) {
-	if p.ttl <= 0 {
+	// Un appel d'outil n'est jamais rejoue depuis le cache : sa reponse depend
+	// de l'etat que le client vient de sonder, donc une entrie memorisee
+	// renverrait une action qui ne correspond plus a rien.
+	if p.ttl <= 0 || len(cfg.Tools) > 0 {
 		return p.inner.Chat(ctx, cfg, messages)
 	}
 
@@ -152,7 +155,7 @@ var _ domain.LLMProvider = (*CachedLLMProvider)(nil)
 // La cle est celle de Chat : une requete identique a ete servie par le meme
 // texte, donc la partager nintroduit aucune divergence.
 func (p *CachedLLMProvider) ChatStream(ctx context.Context, cfg *domain.ChatConfig, messages []domain.ChatMessage) (<-chan domain.StreamEvent, error) {
-	if p.ttl <= 0 {
+	if p.ttl <= 0 || len(cfg.Tools) > 0 {
 		return domain.StreamFrom(ctx, p.inner, cfg, messages)
 	}
 

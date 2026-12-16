@@ -47,12 +47,19 @@ func (d *Document) Validate() error {
 // Chunk is one embedded passage of a document. Vector stays out of the HTTP
 // representation: it is persistence data, not a client concern.
 type Chunk struct {
-	ID             string    `json:"id"`
-	DocumentID     string    `json:"document_id"`
-	ProjectID      string    `json:"project_id"`
-	FileName       string    `json:"file_name"`
-	Ordinal        int       `json:"ordinal"`
-	Text           string    `json:"text"`
+	ID         string `json:"id"`
+	DocumentID string `json:"document_id"`
+	ProjectID  string `json:"project_id"`
+	FileName   string `json:"file_name"`
+	Ordinal    int    `json:"ordinal"`
+	Text       string `json:"text"`
+	// ParentText is the wider passage a small child chunk came from, for
+	// parent-child retrieval. Empty for every other chunking method.
+	ParentText string `json:"parent_text,omitempty"`
+	// Graph holds the RDF facts (N-Triples) stored beside the passage by the
+	// graph chunker: its entities, their types and the relationships around
+	// them. Empty for every other chunking method.
+	Graph          string    `json:"graph,omitempty"`
 	EmbeddingModel string    `json:"embedding_model"`
 	Vector         []float32 `json:"vector"`
 	CreatedAt      time.Time `json:"created_at"`

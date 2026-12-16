@@ -20,6 +20,7 @@ const (
 	TableRAGDocuments = "rag_documents"
 	TableRAGChunks    = "rag_chunks"
 	TableRAGSettings  = "rag_settings"
+	TableRAGTasks     = "rag_tasks"
 )
 
 // OpenDB ouvre le fichier SQLite avec le pragmas adaptes au contexte : le
@@ -53,7 +54,7 @@ func OpenDB(path string) (*sql.DB, error) {
 func Migrate(ctx context.Context, db *sql.DB) error {
 	for _, table := range []string{
 		TableProjects, TableConfigs, TableAPIKeys, TableProviders, TableCatalogModel,
-		TableRAGDocuments, TableRAGChunks, TableRAGSettings,
+		TableRAGDocuments, TableRAGChunks, TableRAGSettings, TableRAGTasks,
 	} {
 		if err := ensureTable(db, table); err != nil {
 			return err
@@ -76,6 +77,7 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 		{"idx_rag_documents_project", TableRAGDocuments, []string{"$.project_id"}},
 		{"idx_rag_chunks_project", TableRAGChunks, []string{"$.project_id"}},
 		{"idx_rag_chunks_document", TableRAGChunks, []string{"$.document_id"}},
+		{"idx_rag_tasks_project", TableRAGTasks, []string{"$.project_id"}},
 	}
 	for _, idx := range indexes {
 		if err := createJSONIndex(db, idx.name, idx.table, idx.paths...); err != nil {

@@ -32,4 +32,7 @@ func RegisterRAGRoutes(mux *http.ServeMux, rag *RAGHandler) {
 	mux.HandleFunc("/v1/rag/search", rag.HandleSearch)
 	mux.HandleFunc("/v1/rag/index/status", rag.HandleIndexStatus)
 	mux.HandleFunc("/v1/rag/index/rebuild", rag.HandleIndexRebuild)
+	mux.HandleFunc("/v1/rag/tasks", rag.HandleTasks)
+	mux.HandleFunc("/v1/rag/tasks/stream", rag.HandleTaskStream)
+	mux.HandleFunc("/v1/rag/tasks/", rag.HandleTaskByID)
 }

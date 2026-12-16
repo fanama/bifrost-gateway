@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"bridge-gateway/application"
 	"bridge-gateway/domain"
 )
 
@@ -33,8 +34,30 @@ type Usage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
-func buildCompletionResponse(model, content string) ChatCompletionResponse {
-	promptTokens, completionTokens := estimateTokens(content)
+// replyMessage rend le dernier tour produit par le modele, appels d'outil
+// compris : c'est lui que le client d'agent relit.
+func replyMessage(result application.ChatResult) domain.ChatMessage {
+	if messages := result.Messages; len(messages) > 0 {
+		return messages[len(messages)-1]
+	}
+	return domain.ChatMessage{Role: "assistant"}
+}
+
+// completionFinishReason declare tool_calls quand la reponse porte des appels :
+// le client s'en sert pour enchainer sur leur execution plutot que d'afficher
+// une reponse vide.
+func completionFinishReason(result application.ChatResult) string {
+	if result.FinishReason != "" {
+		return result.FinishReason
+	}
+	if len(result.ToolCalls) > 0 {
+		return "tool_calls"
+	}
+	return "stop"
+}
+
+func buildCompletionResponse(model string, message domain.ChatMessage, reason string) ChatCompletionResponse {
+	promptTokens, completionTokens := estimateTokens(message.Content)
 	return ChatCompletionResponse{
 		ID:      newCompletionID(),
 		Object:  "chat.completion",
@@ -42,12 +65,9 @@ func buildCompletionResponse(model, content string) ChatCompletionResponse {
 		Model:   model,
 		Choices: []Choice{
 			{
-				Index: 0,
-				Message: domain.ChatMessage{
-					Role:    "assistant",
-					Content: content,
-				},
-				FinishReason: "stop",
+				Index:        0,
+				Message:      message,
+				FinishReason: reason,
 			},
 		},
 		Usage: Usage{

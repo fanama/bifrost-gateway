@@ -21,6 +21,10 @@ type Enricher interface {
 type ChatCompletion interface {
 	Send(ctx context.Context, cfgID string, history []domain.ChatMessage, message string, opts *domain.RequestOptions) (application.ChatResult, error)
 	Stream(ctx context.Context, cfgID string, history []domain.ChatMessage, message string, opts *domain.RequestOptions) (<-chan domain.StreamEvent, error)
+	// SendMessages et StreamMessages recoivent la conversation entiere : c'est
+	// la seule forme qui conserve les appels d'outil et leurs resultats.
+	SendMessages(ctx context.Context, cfgID string, messages []domain.ChatMessage, opts *domain.RequestOptions) (application.ChatResult, error)
+	StreamMessages(ctx context.Context, cfgID string, messages []domain.ChatMessage, opts *domain.RequestOptions) (<-chan domain.StreamEvent, error)
 }
 
 // ActiveConfigLoader loads the active configuration for a project.
@@ -54,4 +58,9 @@ type RAGService interface {
 	Search(ctx context.Context, projectID, question string, opts application.RAGQueryOptions) (*domain.RAGSearchResult, error)
 	IndexStatus(ctx context.Context, projectID string) (domain.RAGIndexStatus, error)
 	RebuildIndex(ctx context.Context, projectID string) (domain.RAGIndexStatus, error)
+	IngestAsync(ctx context.Context, projectID, fileName, contentType string, content []byte, opts application.RAGIngestOptions) (*domain.IngestionTask, error)
+	Task(ctx context.Context, projectID, taskID string) (*domain.IngestionTask, error)
+	Tasks(ctx context.Context, projectID string) ([]domain.IngestionTask, error)
+	RetryTask(ctx context.Context, projectID, taskID string) (*domain.IngestionTask, error)
+	SubscribeTasks(projectID string) (<-chan domain.IngestionTask, func())
 }

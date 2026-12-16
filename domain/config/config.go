@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -40,10 +41,17 @@ type ChatConfig struct {
 	// UseRAG active la recuperation dans le corpus du projet avant chaque
 	// message de la discussion. C'est un booleen persiste avec la configuration
 	// du projet, pas une option par message.
-	UseRAG    bool      `json:"use_rag"`
-	Active    bool      `json:"active"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	UseRAG bool `json:"use_rag"`
+	Active bool `json:"active"`
+	// Tools, ToolChoice et ParallelToolCalls decrivent les outils d'un appel,
+	// pas la configuration persistee : RequestOptions.Apply les depose sur la
+	// copie effective, donc le stockage les ignore (json:"-") et le provider
+	// les recoit par la meme route que temperature ou max_tokens.
+	Tools             []ToolDefinition `json:"-"`
+	ToolChoice        json.RawMessage  `json:"-"`
+	ParallelToolCalls *bool            `json:"-"`
+	CreatedAt         time.Time        `json:"created_at"`
+	UpdatedAt         time.Time        `json:"updated_at"`
 }
 
 func (c *ChatConfig) Validate() error {

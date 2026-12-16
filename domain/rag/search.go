@@ -58,6 +58,21 @@ func RankChunks(query []float32, chunks []Chunk, topK int) []RetrievedChunk {
 	return scored
 }
 
+// FilterByMinScore keeps the hits whose score reaches threshold. A non-positive
+// threshold keeps every hit.
+func FilterByMinScore(hits []RetrievedChunk, threshold float64) []RetrievedChunk {
+	if threshold <= 0 {
+		return hits
+	}
+	kept := make([]RetrievedChunk, 0, len(hits))
+	for _, hit := range hits {
+		if hit.Score >= threshold {
+			kept = append(kept, hit)
+		}
+	}
+	return kept
+}
+
 // Sources projects retrieved passages into citations, one per passage.
 func Sources(retrieved []RetrievedChunk) []Source {
 	sources := make([]Source, 0, len(retrieved))

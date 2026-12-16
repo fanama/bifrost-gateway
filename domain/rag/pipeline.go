@@ -19,8 +19,9 @@ const (
 // a little relevance for diversity, which keeps four near-duplicate passages
 // from filling the prompt.
 const (
-	RerankNone = "none"
-	RerankMMR  = "mmr"
+	RerankNone    = "none"
+	RerankMMR     = "mmr"
+	RerankLexical = "lexical"
 
 	DefaultReranker  = RerankNone
 	DefaultMMRLambda = 0.7
@@ -63,6 +64,11 @@ var RerankChoices = []PipelineChoice{
 		Value: RerankMMR,
 		Label: "MMR (diversité)",
 		Hint:  "Pénalise les passages redondants : pertinence moins redondance, pondérées par lambda.",
+	},
+	{
+		Value: RerankLexical,
+		Label: "Lexical (recouvrement de termes)",
+		Hint:  "Combinaison du score de récupération et du recouvrement lexical de la requête (couverture, fréquence, expression exacte, nom du fichier).",
 	},
 }
 
